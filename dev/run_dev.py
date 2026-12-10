@@ -8,6 +8,8 @@ drivable on a box without WiFi/Tailscale/CEC.
 Env knobs:
   PIELLYBOX_FAKE_WIFI=1 / PIELLYBOX_FAKE_TAILSCALE=1   (on by default here)
   FAKE_WIFI_CONNECT_S, FAKE_TS_UP_S, FAKE_HOME_ONLINE_S  (timings)
+  PIELLYBOX_FAKE_PORTAL  SSIDs behind a simulated captive portal (default
+                         "Hotel_Guest"; "" = none). Sign-in page: /dev/portal
   PIELLYBOX_CEC_CMD      -> path to the fake cec-client (see dev/cec-emitter.sh)
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ sys.path.insert(0, str(ROOT / "src" / "control_app"))
 os.environ.setdefault("PIELLYBOX_CONFIG_DIR", str(Path.home() / ".piellybox-dev"))
 os.environ.setdefault("PIELLYBOX_FAKE_WIFI", "1")
 os.environ.setdefault("PIELLYBOX_FAKE_TAILSCALE", "1")
+os.environ.setdefault("PIELLYBOX_FAKE_PORTAL", "Hotel_Guest")
 
 # unique CEC FIFO per instance — stale emitters from earlier runs would share
 # a fixed path and the kernel distributes FIFO writes among open readers, so
@@ -43,8 +46,13 @@ shim.install()
 
 from app import app  # noqa: E402,F401  (must come AFTER shim.install())
 
+sys.path.insert(0, str(ROOT / "dev"))
+import fake_portal  # noqa: E402
+
+fake_portal.mount(app)
+
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PIELLYBOX_PORT", "8080")))

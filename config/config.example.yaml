@@ -11,6 +11,11 @@ jellyfin_url: http://jellyfin.home.ts.net:8096
 # setup hotspot. Change me to where the box is used!
 wifi_country: US
 
+# Captive-portal detection (hotel/café WiFi that needs a click-through page).
+# A plain-http URL that must answer "204 No Content"; any other answer is
+# treated as a sign-in page. Set to "" to turn detection off.
+portal_probe_url: http://connectivitycheck.gstatic.com/generate_204
+
 tailscale:
   # One-time auth key from https://login.tailscale.com/admin/settings/keys
   # Used automatically on first connect, then cleared from this file.

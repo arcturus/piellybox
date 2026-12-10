@@ -110,6 +110,34 @@ class CdpSink:
                 pass
         self._ws = None
 
+    # -- navigation --------------------------------------------------------
+    async def navigate(self, url: str) -> bool:
+        """Send the kiosk tab to `url`. True when Chrome accepted the request."""
+        for _ in range(2):  # second try after a dropped socket
+            if self._ws is None and not await self.connect():
+                return False
+            try:
+                res = await self._rpc("Page.navigate", {"url": url})
+                # blocked/unresolvable URLs still navigate (to Chrome's error
+                # page); only a refused request counts as a failure
+                return "frameId" in res
+            except Exception as e:  # noqa: BLE001
+                log.warning("CDP navigate failed: %s", e)
+                await self.close()
+        return False
+
+    def current_url(self) -> str | None:
+        """URL the kiosk tab is showing now (blocking HTTP call to Chrome)."""
+        try:
+            with urllib.request.urlopen(self.base + "/json/list", timeout=3) as r:
+                targets = json.loads(r.read().decode())
+        except Exception:  # noqa: BLE001
+            return None
+        for t in targets:
+            if t.get("type") == "page":
+                return t.get("url")
+        return None
+
     # -- dispatch ------------------------------------------------------------
     async def _send(self, method: str, params: dict) -> None:
         if self._ws is None:
