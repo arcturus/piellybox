@@ -11,6 +11,7 @@
 #   sync            push host source into the guest (no restart)
 #   deploy          sync + restart the guest service (app + kiosk Chrome)
 #   test            pytest on host, and in the guest when the VM is up
+#   pdf             regenerate docs/PiellyBox-README.pdf from README.md
 #   tunnel [off]    manage the host 18080 -> guest 8080 phone-UI tunnel
 #   logs [-n N]     tail the control-app log in the guest
 #   clean           free guest disk (journal, apt/pip caches)
@@ -92,6 +93,9 @@ test)
   vm_up || { echo "(VM down — skipping guest tests)"; exit 0; }
   echo ">> guest tests"
   run_guest 'cd ~/jellybox-deploy/piellybox && .venv/bin/python -m pytest tests/ -q' ;;
+pdf)
+  PY=python3; [ -x "$ROOT/.venv-dev/bin/python" ] && PY="$ROOT/.venv-dev/bin/python"
+  "$PY" "$ROOT/dev/build_pdf.py" "$@" ;;
 tunnel)
   if [ "${1:-on}" = "off" ]; then
     pkill -f "ssh .*-p 2222 .*-L 18080" 2>/dev/null && echo ">> tunnel stopped" || echo "(no tunnel running)"
