@@ -2,24 +2,28 @@
 
 All remote input funnels through InputBridge.inject(KeyEvent). Two backends:
 
-  CECBackend        (v1) TV remote via HDMI-CEC -> cecctl -> uinput/xdotool
-  WebRemoteBackend  (later) WebSocket pushes mouse/keyboard; same inject path
-
-Adding the web-remote "project" later = implement WebRemoteBackend + one WS
-route. Nothing else changes — that's the point of this seam.
+  CECBackend   TV remote via HDMI-CEC -> cec-client -> xdotool
+  web remote   phone keys arrive on /ws-remote (app.py) and use the same sink
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import subprocess
+import logging
 import threading
+import time
 import re
 import shutil
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
+log = logging.getLogger("piellybox.input")
+
 _CEC_RE = re.compile(r"0x([0-9a-fA-F]{2})")
+# what libcec's cec-client really prints (debug log level):
+#     DEBUG:   [   12345]	key pressed: up (1)
+#     DEBUG:   [   12470]	key released: up (1)
+_CEC_NAMED_RE = re.compile(r"key (pressed|released): ([^(]+?) \(([0-9a-fA-F]+)")
 
 
 @dataclass
@@ -40,6 +44,21 @@ CEC_KEY_MAP: dict[int, str] = {
     0x4C: "home",
     0x4D: "info",
     0x8C: "enter",
+}
+
+# libcec key names (cec-client "key pressed: <name> (<code>)") -> normalized.
+# NOTE: not yet verified against a real TV remote; see hw/cec.md.
+CEC_NAME_MAP: dict[str, str] = {
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "select": "select",
+    "enter": "enter",
+    "exit": "back",
+    "return (samsung)": "back",
+    "root menu": "home",
+    "display information": "info",
 }
 
 # normalized name -> xdotool keyname (what Chromium actually receives)
@@ -87,7 +106,7 @@ class CECBackend:
             os.environ.get("PIELLYBOX_CEC_CMD", "cec-client"),
         )
         self._proc: subprocess.Popen | None = None
-        self._task: asyncio.Task | None = None
+        self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
 
     # -- pure parser (unit-tested) --------------------------------------
@@ -95,6 +114,13 @@ class CECBackend:
     def parse_line(line: str) -> KeyEvent | None:
         """Parse one cec-client line into a KeyEvent, or None."""
         line = line.strip()
+        named = _CEC_NAMED_RE.search(line)
+        if named:
+            name = CEC_NAME_MAP.get(named.group(2).strip().lower())
+            if not name:
+                return None
+            return KeyEvent(key=name, pressed=named.group(1) == "pressed")
+        # legacy "... 0x46" form (dev/fake-cec*.py)
         m = _CEC_RE.search(line)
         if not m:
             return None
@@ -107,45 +133,57 @@ class CECBackend:
 
     # -- lifecycle -------------------------------------------------------
     def start(self, inject: Callable[[KeyEvent], None]) -> None:
-        """Start the pump. Safe to call from sync or async context."""
-        try:
-            loop = asyncio.get_running_loop()
-            self._task = loop.create_task(self._pump(inject))
-        except RuntimeError:
-            # sync caller: run the pump on its own event loop in a thread
+        """Start the pump on its own daemon thread.
 
-            def _run():
-                asyncio.run(self._pump(inject))
+        Always a thread, never a task: reading the child's stdout blocks, and
+        doing that on the server's event loop would freeze every WebSocket.
+        """
+        self._stopping.clear()
+        self._thread = threading.Thread(
+            target=self._pump, args=(inject,), daemon=True, name="cec-pump")
+        self._thread.start()
 
-            self._thread = threading.Thread(target=_run, daemon=True)
-            self._thread.start()
-
-    async def _pump(self, inject: Callable[[KeyEvent], None]) -> None:
+    def _pump(self, inject: Callable[[KeyEvent], None]) -> None:
         # only probe for cec-client when that's actually what we're running
         if self.cec_cmd[0] == "cec-client" and not shutil.which("cec-client"):
             return  # no CEC on this box (dev mode); backend stays inert
-        try:
-            cmd = list(self.cec_cmd)
-            # real cec-client needs these flags; fake-cec takes no args
-            if self.cec_cmd[0] == "cec-client":
-                cmd += ["--log-level=keys", "-p"]
-            self._proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
-        except OSError:
-            return
-        assert self._proc.stdout is not None
-        for line in self._proc.stdout:
-            ev = self.parse_line(line)
-            if ev is not None:
-                inject(ev)
+        cmd = list(self.cec_cmd)
+        # real cec-client: -d 8 = debug log level, where key presses are
+        # reported; fake-cec takes no args
+        if self.cec_cmd[0] == "cec-client":
+            cmd += ["-d", "8"]
+        backoff = 1.0
+        while not self._stopping.is_set():
+            started = time.monotonic()
+            try:
+                self._proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+            except OSError as e:
+                log.warning("cannot start %s: %s", cmd[0], e)
+                return
+            assert self._proc.stdout is not None
+            for line in self._proc.stdout:
+                ev = self.parse_line(line)
+                if ev is not None:
+                    try:
+                        inject(ev)
+                    except Exception:  # noqa: BLE001 — keep the pump alive
+                        log.exception("key inject failed")
+            if self._stopping.is_set():
+                return
+            # cec-client exited (TV off, adapter reset): respawn with backoff
+            # so the remote doesn't stay dead until the service restarts
+            backoff = 1.0 if time.monotonic() - started > 30 else min(backoff * 2, 30.0)
+            log.warning("%s exited; restarting in %.0fs", cmd[0], backoff)
+            self._stopping.wait(backoff)
 
     def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
+        self._stopping.set()
         if self._proc:
             # terminate, then reap — an orphaned emitter holds its FIFO and
             # swallows keypresses meant for later instances
@@ -189,11 +227,9 @@ class InputBridge:
 
 
 # ---------------------------------------------------------------------------
-# WebRemote seam (the "second project"). Reserved now, implemented later.
-# A WS client connects to /remote and sends JSON like:
-#   {"type": "key",   "key": "up",     "pressed": true}
-#   {"type": "mouse", "x": 120, "y": 340, "button": "left", "down": true}
-# The future WebRemoteBackend parses these and calls the SAME inject sink.
+# Web remote: /ws-remote (app.py) handles pointer + text itself; named keys
+# such as {"type": "key", "key": "up", "pressed": true} are parsed here and go
+# to the SAME inject sink as CEC.
 # ---------------------------------------------------------------------------
 def parse_remote_message(raw: str) -> KeyEvent | None:
     """Parse one web-remote WS message into a KeyEvent (keys only for now)."""
@@ -201,8 +237,8 @@ def parse_remote_message(raw: str) -> KeyEvent | None:
         msg = json.loads(raw)
     except json.JSONDecodeError:
         return None
-    if msg.get("type") != "key":
-        return None  # mouse events handled by the future backend
+    if not isinstance(msg, dict) or msg.get("type") != "key":
+        return None  # pointer events are handled by pointer.py
     key = msg.get("key")
     if not key:
         return None

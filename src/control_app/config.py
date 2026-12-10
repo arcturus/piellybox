@@ -9,16 +9,20 @@ Modules:
   app.py           FastAPI: WebSocket status, /pair phone page, kiosk SPA
 
 Run (dev, any Linux box):  uvicorn app:app --host 127.0.0.1 --port 8080
-On the Pi it is launched by kiosk-launcher.service into Chromium --kiosk.
+On the Pi piellybox-control.service runs it and piellybox-kiosk.service points
+Chromium --kiosk at it.
 """
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("PIELLYBOX_CONFIG_DIR", "/etc/piellybox"))
 CONFIG_PATH = CONFIG_DIR / "config.yaml"
+
+log = logging.getLogger("piellybox.config")
 
 
 @dataclass
@@ -37,7 +41,8 @@ class Config:
     ts_hostname: str = "piellybox"
     setup_ap_ssid: str = "PiellyBox-Setup"
     setup_ap_ip: str = "192.168.4.1"
-    setup_ap_passphrase: str = ""  # blank = open hotspot (simplest pairing)
+    # shown on the TV; must match wpa_passphrase in /etc/piellybox/hostapd.conf
+    setup_ap_passphrase: str = "piellyboxsetup"
     known_networks: dict[str, KnownNetwork] = field(default_factory=dict)
 
     @classmethod
@@ -46,21 +51,40 @@ class Config:
 
         if not CONFIG_PATH.exists():
             return cls()
-        raw = yaml.safe_load(CONFIG_PATH.read_text()) or {}
+        try:
+            raw = yaml.safe_load(CONFIG_PATH.read_text()) or {}
+            if not isinstance(raw, dict):
+                raise ValueError("top level is not a mapping")
+        except (yaml.YAMLError, ValueError) as e:
+            # e.g. power pulled mid-write on an older build. Don't crash-loop
+            # the appliance: keep the bad file for inspection, boot on defaults.
+            bad = CONFIG_PATH.with_suffix(".yaml.corrupt")
+            log.error("config %s is malformed (%s); moved to %s, using defaults",
+                      CONFIG_PATH, e, bad)
+            try:
+                os.replace(CONFIG_PATH, bad)
+            except OSError:
+                pass
+            return cls()
         nets = {
-            k: KnownNetwork(k, v.get("password", ""), v.get("last_used", ""))
+            str(k): KnownNetwork(
+                str(k),
+                str((v or {}).get("password") or ""),
+                str((v or {}).get("last_used") or ""),
+            )
             for k, v in (raw.get("known_networks") or {}).items()
         }
         ts = raw.get("tailscale") or {}
+        ap = raw.get("setup_ap") or {}
         return cls(
             device_name=raw.get("device_name", "piellybox"),
             jellyfin_url=raw.get("jellyfin_url", cls().jellyfin_url),
             home_node=ts.get("home_node", cls().home_node),
             ts_auth_key=ts.get("auth_key", ""),
             ts_hostname=ts.get("hostname", "piellybox"),
-            setup_ap_ssid=raw.get("setup_ap", {}).get("ssid", "PiellyBox-Setup"),
-            setup_ap_ip=raw.get("setup_ap", {}).get("ip", "192.168.4.1"),
-            setup_ap_passphrase=raw.get("setup_ap", {}).get("passphrase", ""),
+            setup_ap_ssid=ap.get("ssid", "PiellyBox-Setup"),
+            setup_ap_ip=ap.get("ip", "192.168.4.1"),
+            setup_ap_passphrase=ap.get("passphrase", cls().setup_ap_passphrase),
             known_networks=nets,
         )
 
@@ -86,11 +110,15 @@ class Config:
                 for k, v in self.known_networks.items()
             },
         }
-        CONFIG_PATH.write_text(yaml.safe_dump(payload, sort_keys=False))
-        try:  # secrets live on disk; keep them root-only
-            os.chmod(CONFIG_PATH, 0o600)
-        except OSError:
-            pass
+        # atomic replace: a power cut mid-write must never leave a truncated
+        # config (this box gets unplugged, not shut down)
+        tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:  # secrets live on disk: owner-only
+            f.write(yaml.safe_dump(payload, sort_keys=False))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, CONFIG_PATH)
 
     def add_network(self, ssid: str, password: str) -> None:
         import datetime

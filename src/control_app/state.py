@@ -19,8 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import logging
 import time
 from dataclasses import dataclass, field
+
+
+log = logging.getLogger("piellybox.state")
 
 
 class State(str, enum.Enum):
@@ -69,17 +73,19 @@ def transition(
     The returned state always carries the latest observation snapshot, so the
     UI's status dots update even when the *state* itself doesn't change.
     `stuck_timeout` bounds how long we wait in TS_CONNECTING / WIFI_CONNECTING
-    before surfacing ERROR (previously unreachable).
+    before surfacing ERROR, and how long the boot splash waits for a known
+    network to come up before falling through to the picker.
     """
     s = cur.state
 
     if s in (State.SPLASH, State.WIFI_SCAN):
         if obs.wifi_connected and obs.active_ssid:
             return _go(State.TS_CONNECTING, ssid=obs.active_ssid, obs=obs)
-        # not yet connected: a known net is in range? keep scanning briefly,
-        # otherwise drop to the picker. (Poller tracks how long we've scanned.)
-        if obs.known_in_range:
-            return _stamp(cur, obs)  # poller will attempt connect on next tick
+        # not yet connected: a known net is in range? give the connect attempt
+        # (fired by the poller) up to stuck_timeout, otherwise drop to the
+        # picker — a stale stored password must not strand us on the splash.
+        if obs.known_in_range and time.time() - cur.updated <= stuck_timeout:
+            return _stamp(cur, obs)
         return _go(State.WIFI_NEEDED, obs=obs)
 
     if s == State.WIFI_NEEDED:
@@ -88,7 +94,11 @@ def transition(
         return _stamp(cur, obs)  # user is picking; nothing else to do
 
     if s == State.WIFI_CONNECTING:
-        if obs.wifi_connected and obs.active_ssid:
+        # only the network we asked for counts: when re-picking while already
+        # online, the old network is still active until the switch lands
+        if obs.wifi_connected and obs.active_ssid and (
+            cur.ssid is None or obs.active_ssid == cur.ssid
+        ):
             return _go(State.TS_CONNECTING, ssid=obs.active_ssid, obs=obs)
         if time.time() - cur.updated > stuck_timeout:
             return _go(
@@ -101,7 +111,7 @@ def transition(
         if not obs.wifi_connected:
             return _go(State.WIFI_NEEDED, error_step="wifi dropped", obs=obs)
         if obs.ts_up and obs.home_online and obs.jellyfin_reachable:
-            return _go(State.READY, obs=obs)
+            return _go(State.READY, ssid=obs.active_ssid or cur.ssid, obs=obs)
         if time.time() - cur.updated > stuck_timeout:
             return _go(
                 State.ERROR, ssid=cur.ssid,
@@ -111,16 +121,31 @@ def transition(
 
     if s == State.READY:
         if not (obs.wifi_connected and obs.ts_up and obs.jellyfin_reachable):
-            return _go(State.TS_CONNECTING, error_step="link lost", obs=obs)
+            return _go(
+                State.TS_CONNECTING, ssid=obs.active_ssid or cur.ssid,
+                error_step="link lost", obs=obs,
+            )
         return _stamp(cur, obs)
 
-    # ERROR: only leave when something is actually green again
+    # ERROR: only leave when the thing that failed is actually green again
+    # (or the user hits retry -> force_scan). Bouncing straight back to
+    # TS_CONNECTING would hide the error screen after one poll.
     if s == State.ERROR:
         if obs.wifi_connected and obs.active_ssid:
-            return _go(State.TS_CONNECTING, ssid=obs.active_ssid, obs=obs)
+            ts_failed = cur.error_step in _TS_ERROR_STEPS
+            all_green = obs.ts_up and obs.home_online and obs.jellyfin_reachable
+            if all_green or not ts_failed:
+                return _go(State.TS_CONNECTING, ssid=obs.active_ssid, obs=obs)
+            # still broken: keep the screen, but name the *current* failing step
+            nxt = _stamp(cur, obs)
+            nxt.error_step = _ts_error_step(obs)
+            return nxt
         return _stamp(cur, obs)
 
     return _stamp(cur, obs)
+
+
+_TS_ERROR_STEPS = ("tailscale not up", "home node offline", "jellyfin unreachable")
 
 
 def _ts_error_step(obs: Observation) -> str:
@@ -180,6 +205,9 @@ class StateMachine:
         self._obs: Observation | None = None
         self._listeners: list[asyncio.Queue] = []
         self._task: asyncio.Task | None = None
+        # "Re-pick network" while online: keep showing the picker instead of
+        # bouncing back to TS_CONNECTING because wifi is (still) connected.
+        self.hold_picker = False
 
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue()
@@ -211,23 +239,42 @@ class StateMachine:
                     None, self.observe
                 )
                 self._obs = obs
-                new = transition(self.cur, obs, self.stuck_timeout)
-                if new != self.cur:
+                seen = self.cur
+                if self.hold_picker and seen.state == State.WIFI_NEEDED:
+                    new = _stamp(seen, obs)
+                else:
+                    new = transition(seen, obs, self.stuck_timeout)
+                # observe() runs in a thread and can take seconds: if a UI
+                # action changed the state meanwhile, don't overwrite it with a
+                # transition computed from the stale one
+                if self.cur is seen and new != seen:
                     self.cur = new
                     self._publish()
             except Exception:
-                # never let the poller die; surface as ERROR on repeated failure
-                pass
+                # never let the poller die, but don't hide why a tick failed
+                log.exception("state poll failed")
             await asyncio.sleep(self.interval)
 
     # -- actions driven by UI / pairing ---------------------------------
     def force_scan(self) -> None:
+        self.hold_picker = False
         if self.cur.state in (State.WIFI_NEEDED, State.ERROR):
             self.cur = _go(State.WIFI_SCAN, obs=self._last_obs())
             self._publish()
 
+    def repick(self) -> None:
+        """Show the network picker now, even while a network is connected."""
+        self.hold_picker = True
+        self.cur = _go(State.WIFI_NEEDED, obs=self._last_obs())
+        self._publish()
+
+    def release_picker(self) -> None:
+        """Leave a held picker (Back): the next poll resumes normal flow."""
+        self.hold_picker = False
+
     def request_connect(self, ssid: str) -> None:
-        # app.py intercepts this to call WifiManager.connect; we just set intent
+        # app.py's poller performs the actual WifiManager.connect; we set intent
+        self.hold_picker = False
         self.cur = _go(State.WIFI_CONNECTING, ssid=ssid, obs=self._last_obs())
         self._publish()
 

@@ -15,9 +15,14 @@ class TailscaleManager:
         self.hostname = hostname
 
     def _run(self, *cmd: str, timeout: int = 30) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, check=False
-        )
+        try:
+            return subprocess.run(
+                cmd, capture_output=True, text=True, timeout=timeout, check=False
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(cmd, 124, "", "timeout")
+        except OSError as e:
+            return subprocess.CompletedProcess(cmd, 127, "", str(e))
 
     def is_available(self) -> bool:
         return shutil.which("tailscale") is not None
@@ -51,10 +56,17 @@ class TailscaleManager:
         status_json() dict to avoid a second CLI call."""
         if data is None:
             data = self.status_json()
-        for peer in data.get("Peer", {}).values():
-            if peer.get("Online") and home_node_name.lower() in peer.get(
-                "Name", ""
-            ).lower():
+        want = home_node_name.strip().lower().rstrip(".")
+        if not want:
+            return False
+        for peer in (data.get("Peer") or {}).values():
+            if not peer.get("Online"):
+                continue
+            # `tailscale status --json` peers carry HostName ("jellyfin") and
+            # DNSName ("jellyfin.tailnet-name.ts.net."), not "Name".
+            host = str(peer.get("HostName") or "").lower()
+            dns = str(peer.get("DNSName") or "").lower().rstrip(".")
+            if want in (host, dns, dns.split(".")[0]):
                 return True
         return False
 
@@ -83,6 +95,7 @@ class TailscaleManager:
             return True
         p = self._run(
             "sudo",
+            "-n",
             "tailscale",
             "up",
             f"--auth-key={auth_key}",
@@ -94,4 +107,4 @@ class TailscaleManager:
     def down(self) -> bool:
         if not self.is_available():
             return False
-        return self._run("tailscale", "down").returncode == 0
+        return self._run("sudo", "-n", "tailscale", "down").returncode == 0

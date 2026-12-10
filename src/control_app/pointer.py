@@ -82,15 +82,25 @@ class CdpSink:
 
     async def _rpc(self, method: str, params: dict | None = None):
         """Request/response round-trip (used for window-bounds lookup)."""
-        assert self._ws is not None
-        self._id += 1
-        rid = self._id
-        await self._ws.send(json.dumps({"id": rid, "method": method, "params": params or {}}))
-        while True:
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=3)
-            msg = json.loads(raw)
-            if msg.get("id") == rid:
-                return msg.get("result", {})
+        # one round-trip at a time: the overlay keeper and the WS handlers
+        # share this socket, and websockets forbids concurrent recv()
+        if self._rpc_lock is None:
+            self._rpc_lock = asyncio.Lock()
+        async with self._rpc_lock:
+            ws = self._ws
+            if ws is None:
+                raise ConnectionError("CDP not connected")
+            self._id += 1
+            rid = self._id
+            await ws.send(json.dumps({"id": rid, "method": method, "params": params or {}}))
+            while True:
+                # also drains replies to fire-and-forget _send() calls + events
+                raw = await asyncio.wait_for(ws.recv(), timeout=3)
+                msg = json.loads(raw)
+                if msg.get("id") == rid:
+                    return msg.get("result", {})
+
+    _rpc_lock: asyncio.Lock | None = None
 
     async def close(self) -> None:
         if self._ws is not None:
@@ -141,7 +151,8 @@ class CdpSink:
     # keys (backspace/enter/...) carry no text; modifiers are tracked so a
     # held Shift reaches the page in the event's `modifiers` bitmask.
 
-    CDP_MODS = {"alt": 8, "ctrl": 4, "meta": 1, "shift": 2}
+    # CDP Input.dispatchKeyEvent `modifiers`: Alt=1, Ctrl=2, Meta/Cmd=4, Shift=8
+    CDP_MODS = {"alt": 1, "ctrl": 2, "meta": 4, "shift": 8}
 
     # special key -> (CDP code, virtual keycode). Printable keys derive
     # their code from the character (KeyA, Digit5, ...).
@@ -300,9 +311,9 @@ class XdoSink:
         if not self._ok:
             return False
         clicks = max(1, min(5, abs(dy) // 120))
-        btn = "4" if dy > 0 else "5"  # CDP deltaY>0 = scroll down = button 4
+        btn = "5" if dy > 0 else "4"  # deltaY>0 = scroll down = X11 button 5
         await asyncio.to_thread(
-            subprocess.run, ["xdotool", "click", f"{btn}" * clicks],
+            subprocess.run, ["xdotool", "click", "--repeat", str(clicks), btn],
             check=False, timeout=3)
         return True
 
@@ -387,7 +398,9 @@ class PointerRouter:
             if not self.xdo._ok:
                 return False
             special = {"backspace": "BackSpace", "enter": "Return",
-                       "tab": "Tab", "escape": "Escape"}
+                       "tab": "Tab", "escape": "Escape", "delete": "Delete",
+                       "arrowup": "Up", "arrowdown": "Down",
+                       "arrowleft": "Left", "arrowright": "Right"}
             if text and key.lower() not in special:
                 # xdotool type handles shift/uppercase/symbols for us
                 cmd = ["xdotool", "type", "--clearmodifiers", "--delay", "0", text]

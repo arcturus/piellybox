@@ -1,16 +1,16 @@
 """Unit tests for PiellyBox's platform-agnostic core.
 
-Run:  cd src/control_app && python -m pytest -q
-No hardware needed: nmcli/tailscale/cec are mocked or tested as pure parsers.
+Run (from the repo root):  python -m pytest tests -q
+No hardware needed: nmcli/tailscale/cec are tested as pure parsers / with _run stubbed.
 """
-import sys, types
+import sys
 from pathlib import Path
 
 # make the control_app dir importable regardless of where pytest is run from
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "control_app"))
 
 import state as S
-from wifi import parse_nmcli_scan, WifiAp
+from wifi import parse_nmcli_scan, parse_nmcli_active, WifiAp
 from input_bridge import CECBackend, KeyEvent, parse_remote_message
 
 
@@ -19,16 +19,54 @@ from input_bridge import CECBackend, KeyEvent, parse_remote_message
 # ---------------------------------------------------------------------------
 def test_parse_nmcli_scan_orders_and_filters():
     out = "\n".join([
-        ":75:yes:2412",          # empty SSID -> dropped
-        "HomeOffice:88:yes:5180",
-        "CafeFree:40:no:2437",
-        "Hotel_Guest:62:yes:5220",
-        "bad:xx:yes:2412",       # bad signal -> dropped
+        ":75:WPA2:2412 MHz",          # empty SSID -> dropped
+        "HomeOffice:88:WPA2:5180 MHz",
+        "CafeFree:40::2437 MHz",       # open network: SECURITY is empty
+        "Hotel_Guest:62:WPA1 WPA2:5220 MHz",
+        "HomeOffice:51:WPA2:2412 MHz", # same SSID, weaker BSSID -> merged
+        "bad:xx:WPA2:2412 MHz",        # bad signal -> dropped
     ])
     aps = parse_nmcli_scan(out)
     assert [a.ssid for a in aps] == ["HomeOffice", "Hotel_Guest", "CafeFree"]
     assert aps[0].signal == 88 and aps[0].secured
+    assert aps[1].secured is True
     assert aps[2].secured is False
+
+def test_parse_nmcli_handles_escaped_colons():
+    # nmcli -t escapes ':' inside values as '\\:'
+    aps = parse_nmcli_scan("Cafe\\:Free:40::2437 MHz")
+    assert [a.ssid for a in aps] == ["Cafe:Free"] and aps[0].secured is False
+    assert parse_nmcli_active("no:Other\nyes:Cafe\\:Free") == "Cafe:Free"
+    assert parse_nmcli_active("no:Other") is None
+
+def test_scan_uses_real_nmcli_fields_and_caches_for_ap_mode(monkeypatch):
+    import subprocess
+    from wifi import WifiManager
+    w = WifiManager()
+    calls = []
+    def fake_run(*cmd, timeout=30):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "Home:80:WPA2:5180 MHz\n", "")
+    monkeypatch.setattr(w, "is_available", lambda: True)
+    monkeypatch.setattr(w, "_run", fake_run)
+    assert [a.ssid for a in w.scan()] == ["Home"]
+    assert "SSID,SIGNAL,SECURITY,FREQ" in calls[0]   # SECURE is not an nmcli field
+    # a single radio can't scan while it is the hotspot: serve the cached list
+    w._ap_on = True
+    calls.clear()
+    assert [a.ssid for a in w.scan()] == ["Home"] and calls == []
+
+def test_start_ap_reports_failure(monkeypatch):
+    import subprocess
+    from wifi import WifiManager
+    w = WifiManager()
+    monkeypatch.setattr(w, "is_available", lambda: True)
+    monkeypatch.setattr(w, "_run", lambda *c, timeout=30: subprocess.CompletedProcess(c, 0, "", ""))
+    def priv(*cmd, timeout=30):
+        rc = 1 if cmd[:2] == ("systemctl", "start") else 0
+        return subprocess.CompletedProcess(cmd, rc, "", "")
+    monkeypatch.setattr(w, "_run_priv", priv)
+    assert w.start_ap() is False and w.is_ap_on() is False
 
 def test_bars():
     assert WifiAp("x", 90, True).bars == 4
@@ -41,7 +79,9 @@ def test_qr_payload_is_scannable_url():
     # a phone camera must be able to open this — plain http URL, no custom scheme
     from wifi import WifiManager
     p = WifiManager(ap_ssid="PiellyBox-Setup", ap_ip="192.168.4.1").qr_payload()
-    assert p == "http://192.168.4.1/pair"
+    # must carry the port the control app really listens on
+    assert p == "http://192.168.4.1:8080/pair"
+    assert WifiManager(ap_ip="192.168.4.1", port=80).qr_payload() == "http://192.168.4.1/pair"
 
 def test_ap_mode_state_tracking():
     # is_available() False (no nmcli in CI) — but state tracking must still work
@@ -63,6 +103,29 @@ def test_cec_parse_line():
     assert p("unrelated line") is None
     # a code not in the map -> ignored
     assert p("0x99 something") is None
+
+def test_cec_parse_real_cec_client_lines():
+    # what libcec's cec-client prints at debug level
+    p = CECBackend.parse_line
+    assert p("DEBUG:   [   12345]\tkey pressed: up (1)") == KeyEvent("up", True)
+    assert p("DEBUG:   [   12470]\tkey released: up (1)") == KeyEvent("up", False)
+    assert p("DEBUG:   [   13000]\tkey pressed: select (0)").key == "select"
+    assert p("DEBUG:   [   13000]\tkey pressed: exit (d)").key == "back"
+    assert p("DEBUG:   [   13000]\tkey pressed: root menu (9)").key == "home"
+    assert p("DEBUG:   [   13000]\tkey pressed: F1 (blue) (71)") is None
+
+def test_cec_backend_pumps_on_a_thread_and_stops():
+    import sys as _sys, time as _t
+    got = []
+    b = CECBackend(cec_cmd=[_sys.executable, "-c",
+                            "print('key pressed: down (2)', flush=True)"])
+    b.start(got.append)
+    for _ in range(100):
+        if got:
+            break
+        _t.sleep(0.05)
+    b.stop()
+    assert got and got[0] == KeyEvent("down", True)
 
 def test_cec_map_covers_dpad_and_select():
     for code, name in [(0x46,"up"),(0x47,"down"),(0x48,"right"),
@@ -113,6 +176,55 @@ def test_ready_drops_to_ts_when_link_lost():
     cur = S.MachineState(state=S.State.READY, ssid="Home")
     nxt = S.transition(cur, obs(wifi_connected=True, active_ssid="Home", ts_up=False))
     assert nxt.state == S.State.TS_CONNECTING and nxt.error_step == "link lost"
+
+def test_ready_and_link_lost_keep_ssid():
+    cur = S.MachineState(state=S.State.TS_CONNECTING, ssid="Home")
+    rdy = S.transition(cur, obs(wifi_connected=True, active_ssid="Home",
+                                ts_up=True, home_online=True, jellyfin_reachable=True))
+    assert rdy.state == S.State.READY and rdy.ssid == "Home"
+    lost = S.transition(rdy, obs(wifi_connected=True, active_ssid="Home"))
+    assert lost.state == S.State.TS_CONNECTING and lost.ssid == "Home"
+
+def test_splash_falls_through_to_picker_when_known_net_never_connects():
+    import time as _t
+    fresh = S.MachineState(state=S.State.SPLASH)
+    assert S.transition(fresh, obs(known_in_range=["Home"])).state == S.State.SPLASH
+    stale = S.MachineState(state=S.State.SPLASH, updated=_t.time() - 120)
+    assert S.transition(stale, obs(known_in_range=["Home"]),
+                        stuck_timeout=60.0).state == S.State.WIFI_NEEDED
+
+def test_wifi_connecting_waits_for_the_requested_network():
+    # re-pick while online: the old network is still active for a moment
+    cur = S.MachineState(state=S.State.WIFI_CONNECTING, ssid="New")
+    assert S.transition(cur, obs(wifi_connected=True, active_ssid="Old")).state \
+        == S.State.WIFI_CONNECTING
+    nxt = S.transition(cur, obs(wifi_connected=True, active_ssid="New"))
+    assert nxt.state == S.State.TS_CONNECTING and nxt.ssid == "New"
+
+def test_error_screen_stays_until_the_failed_step_recovers():
+    cur = S.MachineState(state=S.State.ERROR, ssid="Home", error_step="tailscale not up")
+    nxt = S.transition(cur, obs(wifi_connected=True, active_ssid="Home", ts_up=True))
+    assert nxt.state == S.State.ERROR and nxt.error_step == "home node offline"
+    ok = S.transition(cur, obs(wifi_connected=True, active_ssid="Home", ts_up=True,
+                               home_online=True, jellyfin_reachable=True))
+    assert ok.state == S.State.TS_CONNECTING
+
+def test_repick_holds_the_picker_while_online():
+    import asyncio
+    async def run():
+        sm = S.StateMachine(observe=lambda: obs(wifi_connected=True, active_ssid="Home"),
+                            interval=0.01)
+        sm.cur = S.MachineState(state=S.State.TS_CONNECTING, ssid="Home")
+        sm.repick()
+        await sm.start()
+        await asyncio.sleep(0.1)
+        held = sm.cur.state
+        sm.release_picker()
+        await asyncio.sleep(0.1)
+        await sm.stop()
+        return held, sm.cur.state
+    held, after = asyncio.run(run())
+    assert held == S.State.WIFI_NEEDED and after == S.State.TS_CONNECTING
 
 def test_ts_connecting_wifi_drop_goes_to_picker():
     cur = S.MachineState(state=S.State.TS_CONNECTING, ssid="Home")
@@ -205,6 +317,28 @@ def test_config_home_node_roundtrip(tmp_path, monkeypatch):
     assert loaded.home_node == "media-server"
     assert loaded.jellyfin_url == "http://10.0.0.5:8096"
 
+def test_config_tolerates_null_sections_and_garbage(tmp_path, monkeypatch):
+    import config as C
+    path = tmp_path / "config.yaml"
+    monkeypatch.setattr(C, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(C, "CONFIG_PATH", path)
+    path.write_text("setup_ap:\ntailscale:\nknown_networks:\n  Home:\n")
+    c = C.Config.load()
+    assert c.setup_ap_ssid == "PiellyBox-Setup" and c.known_networks["Home"].password == ""
+    # truncated / malformed file: boot on defaults, keep the evidence
+    path.write_text("jellyfin_url: [unterminated\n")
+    assert C.Config.load().jellyfin_url == C.Config().jellyfin_url
+    assert (tmp_path / "config.yaml.corrupt").exists()
+
+def test_config_save_is_atomic_and_private(tmp_path, monkeypatch):
+    import config as C, os, stat
+    monkeypatch.setattr(C, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(C, "CONFIG_PATH", tmp_path / "config.yaml")
+    C.Config().add_network("Home", "s3cret")
+    assert [p.name for p in tmp_path.iterdir()] == ["config.yaml"]  # no temp left
+    assert stat.S_IMODE(os.stat(tmp_path / "config.yaml").st_mode) == 0o600
+    assert C.Config.load().known_networks["Home"].password == "s3cret"
+
 def test_config_home_node_defaults_when_absent(tmp_path, monkeypatch):
     import config as C
     monkeypatch.setattr(C, "CONFIG_PATH", tmp_path / "nope.yaml")  # no file
@@ -225,6 +359,21 @@ def test_self_ip_none_when_offline():
     t = TailscaleManager()
     assert t.self_ip({}) is None
     assert t.self_ip({"Self": {"TailscaleIPs": []}}) is None
+
+
+def test_home_online_matches_real_status_json_shape():
+    from tailscale import TailscaleManager
+    t = TailscaleManager()
+    data = {"Peer": {
+        "k1": {"HostName": "jellyfin", "DNSName": "jellyfin.tail1234.ts.net.", "Online": True},
+        "k2": {"HostName": "jellyfin-old", "DNSName": "jellyfin-old.tail1234.ts.net.", "Online": True},
+        "k3": {"HostName": "nas", "DNSName": "nas.tail1234.ts.net.", "Online": False},
+    }}
+    assert t.home_online("jellyfin", data) is True
+    assert t.home_online("Jellyfin.tail1234.ts.net", data) is True
+    assert t.home_online("nas", data) is False        # known but offline
+    assert t.home_online("jelly", data) is False      # no substring matches
+    assert t.home_online("jellyfin", {}) is False
 
 
 # ---------------------------------------------------------------------------
@@ -265,12 +414,11 @@ def test_pointer_wheel_uses_cursor_position():
 
 # -- virtual keyboard ---------------------------------------------------------
 def test_cdp_key_mod_bits():
-    import asyncio
     from pointer import CdpSink
 
     s = CdpSink()
     s._mods = {"shift", "ctrl"}
-    assert s._mod_bits() == 6  # shift=2 | ctrl=4
+    assert s._mod_bits() == 10  # CDP: shift=8 | ctrl=2
 
 
 def test_cdp_key_builds_dispatch_params(monkeypatch):
@@ -294,7 +442,7 @@ def test_cdp_key_builds_dispatch_params(monkeypatch):
     assert down["type"] == "keyDown" and up["type"] == "keyUp"
     assert down["key"] == "A" and down["text"] == "A"
     assert down["code"] == "KeyA" and down["windowsVirtualKeyCode"] == 65
-    assert down["modifiers"] == 2  # shift
+    assert down["modifiers"] == 8  # shift
 
 
 def test_cdp_key_backspace_cycle(monkeypatch):
@@ -341,6 +489,21 @@ def test_akey_falls_back_to_xdotool(monkeypatch):
     ok = asyncio.run(r.akey("A", text="A"))
     assert ok is True
     assert any(c[:2] == ["xdotool", "type"] for c in calls)
+
+
+def test_xdotool_wheel_repeats_the_right_button(monkeypatch):
+    import asyncio
+    import subprocess as sp
+    from pointer import XdoSink
+
+    x = XdoSink()
+    x._ok = True
+    calls = []
+    monkeypatch.setattr(sp, "run", lambda cmd, **kw: calls.append(list(cmd)))
+    asyncio.run(x.wheel(0, 0, 360))    # down
+    asyncio.run(x.wheel(0, 0, -120))   # up
+    assert calls == [["xdotool", "click", "--repeat", "3", "5"],
+                     ["xdotool", "click", "--repeat", "1", "4"]]
 
 
 def test_cdp_keys_are_specials():

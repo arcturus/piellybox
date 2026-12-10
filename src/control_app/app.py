@@ -6,21 +6,23 @@ Serves:
   /pair        phone-pairing page (served from the setup AP)
   /api/pair    POST {ssid, password} -> connect + remember
   /api/config  GET/PUT jellyfin_url, device_name, ts_auth_key
-  /remote      WebSocket web-remote seam (501 until WebRemoteBackend lands)
+  /remote      phone touchpad/keyboard page, driven over /ws-remote
 
-On the Pi, kiosk-launcher.service runs this under systemd and points Chromium
---kiosk at http://127.0.0.1:8080. While in setup-AP mode the app binds to
-0.0.0.0 so the phone can reach /pair on 192.168.4.1.
+On the Pi, piellybox-control.service runs this under systemd and
+piellybox-kiosk.service points Chromium --kiosk at http://127.0.0.1:8080. The
+app listens on all interfaces so the phone can reach /pair on the setup
+hotspot (192.168.4.1:8080) and /remote on the LAN.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import urllib.request
 from pathlib import Path
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 import qrcode
@@ -33,19 +35,25 @@ import input_bridge
 from pointer import PointerRouter, CDP_KEYS as _CDP_KEYS
 
 STATIC = Path(__file__).parent / "static"
+PORT = int(os.environ.get("PIELLYBOX_PORT", "8080"))
+log = logging.getLogger("piellybox.app")
 
 cfg = Config.load()
-wifi = WifiManager(ap_ssid=cfg.setup_ap_ssid, ap_ip=cfg.setup_ap_ip)
+wifi = WifiManager(ap_ssid=cfg.setup_ap_ssid, ap_ip=cfg.setup_ap_ip, port=PORT)
 ts = TailscaleManager(hostname=cfg.ts_hostname)
 
 # home node name we look for in `tailscale status` (MagicDNS host of jellyfin).
 # Configurable via config.yaml (`tailscale.home_node`); env var still wins in dev.
-HOME_NODE = os.environ.get("PIELLYBOX_HOME_NODE") or cfg.home_node
+# Read on every poll so a change through /api/config applies without a restart.
+def home_node() -> str:
+    return os.environ.get("PIELLYBOX_HOME_NODE") or cfg.home_node
 
 
 def _jellyfin_reachable(url: str) -> bool:
+    # Jellyfin's liveness endpoint is /health (200 "Healthy"); GET, because
+    # not every reverse proxy in front of it answers HEAD.
     try:
-        req = urllib.request.Request(url + "/healthz", method="HEAD")
+        req = urllib.request.Request(url.rstrip("/") + "/health", method="GET")
         with urllib.request.urlopen(req, timeout=3) as r:
             return 200 <= r.status < 400
     except Exception:
@@ -55,14 +63,17 @@ def _jellyfin_reachable(url: str) -> bool:
 def observe() -> Observation:
     """Read the world for the state machine. Runs in an executor thread."""
     active = wifi.active_ssid()
-    known_in_range = [a.ssid for a in wifi.scan() if a.ssid in cfg.known_networks]
+    known_in_range = [
+        a.ssid for a in wifi.scan()
+        if a.ssid in cfg.known_networks and a.ssid not in _failed
+    ]
     if os.environ.get("PIELLYBOX_NO_AUTOCONNECT"):
         # demo/manual mode: don't treat any network as auto-connectable, so the
         # state machine falls through to the picker instead of scanning forever.
         known_in_range = []
     ts_up = ts.is_up()
     st = ts.status_json() if ts_up else {}
-    home_online = ts.home_online(HOME_NODE, st) if ts_up else False
+    home_online = ts.home_online(home_node(), st) if ts_up else False
     jellyfin_ok = _jellyfin_reachable(cfg.jellyfin_url) if (ts_up and home_online) else False
     return Observation(
         wifi_connected=active is not None,
@@ -77,24 +88,63 @@ def observe() -> Observation:
     )
 
 
-# When the machine wants to connect (WIFI_CONNECTING), actually do it.
-_connect_intent: asyncio.Event = asyncio.Event()
-
 # ssid currently being attempted, so the 3s poller doesn't re-fire nmcli
-# (re-deleting the profile every tick could prevent the connect from landing)
+# (re-deleting the profile every tick could prevent the connect from landing).
+# Reset by every user-driven connect/retry (see _new_attempt).
 _attempt: str | None = None
+# known networks whose auto-connect failed this session (e.g. the password
+# changed): skipped at boot so the splash falls through to the picker.
+_failed: set[str] = set()
+# passwords typed on the pairing page with "remember" off: used for the one
+# connect, never written to config.
+_pending_pw: dict[str, str] = {}
+# tailscale auth key we already tried (don't burn CPU retrying a bad key)
+_ts_key_tried: str | None = None
+
+
+def _new_attempt() -> None:
+    """A user asked for a (re)connect: forget what was tried before."""
+    global _attempt
+    _attempt = None
+    _failed.clear()
+
+
+def _password_for(ssid: str) -> str:
+    if ssid in _pending_pw:
+        return _pending_pw.pop(ssid)
+    net = cfg.known_networks.get(ssid)
+    return net.password if net else ""
+
+
+def _tailscale_bringup(obs: Observation) -> None:
+    """First-run tailnet join with the one-time key from config.yaml."""
+    global _ts_key_tried
+    key = cfg.ts_auth_key
+    if not (obs.wifi_connected and not obs.ts_up and key and key != _ts_key_tried):
+        return
+    _ts_key_tried = key
+    if ts.up(key):
+        cfg.ts_auth_key = ""  # single-use: don't keep it on disk
+        cfg.save()
+    else:
+        log.warning("tailscale up with the configured auth key failed")
 
 
 def _observe_with_side_effects() -> Observation:
     global _attempt
     obs = observe()
-    if obs.wifi_connected:
+    cur = sm.cur
+    if cur.state == State.WIFI_CONNECTING and cur.ssid:
+        # also when another network is still active (re-pick while online)
+        if obs.active_ssid == cur.ssid:
+            _attempt = None
+        elif _attempt != cur.ssid:
+            _attempt = cur.ssid
+            if not wifi.connect(cur.ssid, _password_for(cur.ssid)):
+                log.warning("wifi connect to %r failed", cur.ssid)
+    elif obs.wifi_connected:
         _attempt = None
-    elif sm.cur.state.value == "wifi_connecting" and sm.cur.ssid:
-        if _attempt != sm.cur.ssid:
-            net = cfg.known_networks.get(sm.cur.ssid)
-            wifi.connect(sm.cur.ssid, net.password if net else "")
-            _attempt = sm.cur.ssid
+        _failed.clear()
     elif (
         sm.cur.state in (State.SPLASH, State.WIFI_SCAN)
         and obs.known_in_range
@@ -105,9 +155,11 @@ def _observe_with_side_effects() -> Observation:
         # so the UI just shows the splash until wifi comes up.)
         ssid = obs.known_in_range[0]
         if _attempt != ssid:
-            net = cfg.known_networks.get(ssid)
-            wifi.connect(ssid, net.password if net else "")
             _attempt = ssid
+            if not wifi.connect(ssid, _password_for(ssid)):
+                log.warning("auto-connect to known network %r failed", ssid)
+                _failed.add(ssid)  # next tick tries the next one / the picker
+    _tailscale_bringup(obs)
     return obs
 
 
@@ -163,9 +215,10 @@ async def _cdp_watcher() -> None:
         if await pointer.cdp.connect():
             # keep a visible dot even after the kiosk leaves our SPA (Jellyfin).
             await pointer.cdp.install_overlay()
-            asyncio.create_task(_overlay_keeper())
-            return
+            break
         await asyncio.sleep(0.5)
+    # start the keeper even if Chrome wasn't up in time: it reconnects itself
+    asyncio.create_task(_overlay_keeper())
 
 
 async def _overlay_keeper() -> None:
@@ -221,6 +274,7 @@ async def ws_state(socket: WebSocket) -> None:
     rt = asyncio.create_task(recv_loop())
     rptr_q = asyncio.Queue(maxsize=1)
     rptr_subs.add(rptr_q)
+    t_state = t_action = t_rptr = None
     try:
         # initial snapshot
         snap = dict(sm.cur.__dict__)
@@ -239,10 +293,10 @@ async def ws_state(socket: WebSocket) -> None:
             done, _ = await asyncio.wait({t_state, t_action, t_rptr},
                                          return_when=asyncio.FIRST_COMPLETED)
             if t_rptr in done:
+                # own message type: a pointer move is not a state change, and
+                # the SPA re-scans / re-renders on every state message
                 px, py = t_rptr.result()
-                snap = dict(sm.cur.__dict__)
-                snap["px"], snap["py"] = px, py
-                await socket.send_json({"state": snap})
+                await socket.send_json({"rptr": [px, py]})
                 t_rptr = asyncio.create_task(rptr_q.get())
             if t_state in done:
                 snap = dict(t_state.result())
@@ -252,41 +306,64 @@ async def ws_state(socket: WebSocket) -> None:
                 await socket.send_json({"state": snap})
                 t_state = asyncio.create_task(q.get())
             if t_action in done:
-                handle_action(t_action.result())
+                try:
+                    await handle_action(t_action.result())
+                except Exception:  # a bad message must not drop the TV socket
+                    log.exception("SPA action failed")
                 t_action = asyncio.create_task(actions.get())
     except WebSocketDisconnect:
         pass
     finally:
         for t in (t_state, t_action, t_rptr, rt):
-            t.cancel()
+            if t is not None:
+                t.cancel()
         sm.unsubscribe(q)
         rptr_subs.discard(rptr_q)
 
 
-def handle_action(raw: str) -> None:
-    """SPA -> control-app actions (TV remote / on-screen)."""
+async def handle_action(raw: str) -> None:
+    """SPA -> control-app actions (TV remote / on-screen).
+
+    nmcli/systemctl calls take seconds: they run in a thread so the event loop
+    (all WebSockets) keeps breathing.
+    """
     try:
         msg = json.loads(raw)
     except json.JSONDecodeError:
         return
+    if not isinstance(msg, dict):
+        return
     t = msg.get("type")
     if t == "connect" and msg.get("ssid"):
-        ssid = msg["ssid"]
-        net = cfg.known_networks.get(ssid)
-        # known network: connect with stored password; unknown: needs pairing
-        if net:
+        ssid = str(msg["ssid"])
+        seen = next((a for a in wifi.last_scan if a.ssid == ssid), None)
+        _new_attempt()
+        # known network: stored password. Open network: nothing to type.
+        # Anything else needs the phone to enter the password -> pairing AP.
+        if ssid in cfg.known_networks or (seen is not None and not seen.secured):
             sm.request_connect(ssid)  # poller performs the actual connect
-        else:
-            wifi.start_ap()           # flip to setup AP for phone pairing
+        elif await asyncio.to_thread(wifi.start_ap):
+            sm.hold_picker = False
             sm.cur = MachineState(state=State.WIFI_NEEDED, ssid=ssid, ap_on=True)
             sm._publish()             # TV flips to the QR/pairing screen now
+        else:
+            sm.cur = MachineState(state=State.ERROR, ssid=ssid,
+                                  error_step="could not start the setup hotspot")
+            sm._publish()
     elif t == "rescan":
-        wifi.stop_ap()
-        sm.force_scan()
+        # "Re-pick network" (status screen) / cancel pairing (QR screen)
+        _new_attempt()
+        if wifi.is_ap_on():
+            await asyncio.to_thread(wifi.stop_ap)
+        if sm.cur.state in (State.WIFI_NEEDED, State.ERROR):
+            sm.force_scan()
+        else:
+            sm.repick()
     elif t == "home":
-        # return from Jellyfin to the status screen (SPA handles the nav)
-        pass
+        # Back: leave a held picker; the next poll resumes the normal flow
+        sm.release_picker()
     elif t == "retry":
+        _new_attempt()
         sm.force_scan()
 
 
@@ -320,27 +397,43 @@ async def api_qr(text: str = "") -> Response:
     return Response(content=buf.getvalue(), media_type="image/png")
 
 
+async def _finish_pairing(ssid: str) -> None:
+    # let the HTTP response reach the phone before its hotspot disappears
+    await asyncio.sleep(1.0)
+    # wlan0 can't join a network while it is the AP: tear the AP down first
+    await asyncio.to_thread(wifi.stop_ap)
+    # route the connect through the state machine: the poller fires it and the
+    # TV shows the "Connecting to <ssid>" overlay instead of the QR screen.
+    _new_attempt()
+    sm.request_connect(ssid)
+
+
+_bg_tasks: set[asyncio.Task] = set()
+
+
 @app.post("/api/pair")
 async def api_pair(p: PairPayload) -> JSONResponse:
+    """Accept credentials from the phone. The connect itself happens after the
+    hotspot is down, so the result is reported on the TV, not to the phone."""
+    if not p.ssid:
+        return JSONResponse({"ok": False, "error": "ssid required"}, status_code=400)
     if p.remember:
-        cfg.add_network(p.ssid, p.password)
-    ok = wifi.connect(p.ssid, p.password)
-    # tear down AP so we can use wlan0 as a client again
-    wifi.stop_ap()
-    # route the connect through the state machine: WIFI_CONNECTING resets the
-    # attempt guard (so the poller fires the connect) and the TV shows the
-    # "Connecting to <ssid>" overlay instead of staying on the QR screen.
-    sm.request_connect(p.ssid)
-    return JSONResponse({"ok": ok, "ssid": p.ssid})
+        await asyncio.to_thread(cfg.add_network, p.ssid, p.password)
+    else:
+        _pending_pw[p.ssid] = p.password
+    task = asyncio.create_task(_finish_pairing(p.ssid))
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+    return JSONResponse({"ok": True, "ssid": p.ssid})
 
 
 @app.post("/api/ap")
-async def api_toggle_ap(on: bool = True) -> JSONResponse:
+def api_toggle_ap(on: bool = True) -> JSONResponse:
     if on:
         ok = wifi.start_ap()
     else:
         ok = wifi.stop_ap()
-    return JSONResponse({"ok": ok, "ap_on": on})
+    return JSONResponse({"ok": ok, "ap_on": wifi.is_ap_on()})
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +457,7 @@ async def api_get_config() -> dict:
         "ap_ssid": cfg.setup_ap_ssid,
         "ap_ip": cfg.setup_ap_ip,
         "ap_passphrase": cfg.setup_ap_passphrase,
+        "pair_url": wifi.qr_payload(),
     }
 
 
@@ -377,7 +471,7 @@ async def api_put_config(p: ConfigPayload) -> dict:
         cfg.home_node = p.home_node.strip()
     if p.ts_auth_key is not None and p.ts_auth_key:
         # first-run bring-up; clear the key after success (single-use)
-        ok = ts.up(p.ts_auth_key)
+        ok = await asyncio.to_thread(ts.up, p.ts_auth_key)
         if ok:
             cfg.ts_auth_key = ""
         cfg.save()
@@ -387,7 +481,7 @@ async def api_put_config(p: ConfigPayload) -> dict:
 
 
 @app.get("/api/scan")
-async def api_scan() -> list[dict]:
+def api_scan() -> list[dict]:
     return [
         {
             "ssid": a.ssid,
@@ -421,35 +515,46 @@ async def ws_remote(socket: WebSocket) -> None:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(msg, dict):
+                continue
             if msg.get("type") == "ping":
                 await socket.send_text(json.dumps({"type": "pong"}))
                 continue
-            t = msg.get("type")
-            if t == "move":
-                ok = await pointer.adispatch("move", float(msg.get("x", 0)), float(msg.get("y", 0)))
-            elif t == "click":
-                x = msg.get("x"); y = msg.get("y")
-                ok = await pointer.adispatch("click",
-                                             None if x is None else float(x),
-                                             None if y is None else float(y),
-                                             str(msg.get("button", "left")))
-            elif t == "wheel":
-                ok = await pointer.adispatch("wheel", float(msg.get("x", 0)), float(msg.get("y", 0)),
-                                             int(msg.get("dy", 0)))
-            elif t == "key":
-                key = str(msg.get("key", ""))
-                text = str(msg.get("text", ""))
-                if key in _CDP_KEYS or text:
-                    # printable char / CDP special -> virtual keyboard path
-                    ok = await pointer.akey(key, text=text, pressed=True)
-                else:
-                    ev = input_bridge.parse_remote_message(raw)
-                    if ev is not None:
-                        input_bridge.inject_xdotool(ev)
-                    ok = True
-            else:
-                ok = False
+            try:
+                ok = await _remote_event(msg, raw)
+            except (TypeError, ValueError):
+                ok = False  # malformed numbers etc.: ignore, keep the socket
             _publish_rptr()  # TV dot follows the phone in real time
             await socket.send_json({"ok": ok, "via": pointer.active})
     except WebSocketDisconnect:
         pass
+
+
+async def _remote_event(msg: dict, raw: str) -> bool:
+    t = msg.get("type")
+    if t == "move":
+        return await pointer.adispatch(
+            "move", float(msg.get("x", 0)), float(msg.get("y", 0)))
+    if t == "click":
+        x, y = msg.get("x"), msg.get("y")
+        return await pointer.adispatch(
+            "click",
+            None if x is None else float(x),
+            None if y is None else float(y),
+            str(msg.get("button", "left")))
+    if t == "wheel":
+        # scroll at the tracked cursor position: the phone pad's own
+        # coordinates are not screen coordinates
+        return await pointer.adispatch(
+            "wheel", None, None, dy=int(float(msg.get("dy", 0))))
+    if t == "key":
+        key = str(msg.get("key", ""))
+        text = str(msg.get("text", ""))
+        if key in _CDP_KEYS or text:
+            # printable char / CDP special -> virtual keyboard path
+            return await pointer.akey(key, text=text, pressed=True)
+        ev = input_bridge.parse_remote_message(raw)
+        if ev is not None:
+            await asyncio.to_thread(input_bridge.inject_xdotool, ev)
+        return True
+    return False
