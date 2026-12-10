@@ -2,6 +2,7 @@
 # piellybox-config — view/change settings in the PiellyBox config over SSH.
 #
 #   sudo piellybox-config show
+#   sudo piellybox-config setup            (asks for everything, one question each)
 #   sudo piellybox-config set jellyfin_url http://100.64.0.7:8096
 #   sudo piellybox-config set home_node media-server
 #   sudo piellybox-config set ts_auth_key tskey-auth-…
@@ -24,102 +25,180 @@ for cand in /opt/piellybox/venv/bin/python "$HOME/jellybox-deploy/piellybox/.ven
   if [ -x "$cand" ]; then PY="$cand"; break; fi
 done
 
+# One python helper for every subcommand: show | get <key> | check <key> <value>
+# | set <key> <value> [<key> <value> …]  (all pairs validated, then one write).
+cfg() { "$PY" -c "$CFG_PY" "$CFG_DIR" "$@"; }
+CFG_PY=$(cat <<'EOF'
+import os, sys, yaml
+d, mode, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+p = os.path.join(d, "config.yaml")
+raw = (yaml.safe_load(open(p)) if os.path.exists(p) else {}) or {}
+# key -> (section or None, yaml key, default)
+WHERE = {
+    "jellyfin_url": (None, "jellyfin_url", "http://jellyfin.home.ts.net:8096"),
+    "wifi_country": (None, "wifi_country", "US"),
+    "home_node": ("tailscale", "home_node", "jellyfin"),
+    "ts_auth_key": ("tailscale", "auth_key", ""),
+    "ap_ssid": ("setup_ap", "ssid", "PiellyBox-Setup"),
+    "ap_passphrase": ("setup_ap", "passphrase", "piellyboxsetup"),
+}
+
+
+def get(key):
+    section, name, default = WHERE[key]
+    src = raw if section is None else (raw.get(section) or {})
+    v = src.get(name, default)
+    return default if v is None else str(v)
+
+
+def clean(key, val):
+    if key not in WHERE:
+        sys.exit(f"unknown key: {key} ({' | '.join(WHERE)})")
+    if any(ord(c) < 32 for c in val):
+        sys.exit("value must not contain control characters")
+    if key == "jellyfin_url":
+        val = val.rstrip("/")
+        if not val.startswith(("http://", "https://")):
+            sys.exit("jellyfin_url must start with http:// or https://")
+    elif key == "wifi_country":
+        val = val.upper()
+        if not (len(val) == 2 and val.isalpha()):
+            sys.exit("wifi_country must be a 2-letter country code")
+    elif key == "ap_passphrase" and val and not (8 <= len(val) <= 63 and val.isascii()):
+        sys.exit("ap_passphrase must be 8-63 ASCII characters, or \"\" for an open hotspot")
+    elif key == "ap_ssid" and not 1 <= len(val.encode()) <= 32:
+        sys.exit("ap_ssid must be 1-32 bytes")
+    elif key == "home_node" and not val:
+        sys.exit("home_node must not be empty")
+    return val
+
+
+if mode == "show":
+    print(f"jellyfin_url  : {get('jellyfin_url')}")
+    print(f"home_node     : {get('home_node')}   (Tailscale host name of the Jellyfin node)")
+    print(f"ts_hostname   : {(raw.get('tailscale') or {}).get('hostname', 'piellybox')}   (this device's tailnet name)")
+    print(f"ts_auth_key   : {'set (used on next connect)' if get('ts_auth_key') else 'not set'}")
+    print(f"wifi_country  : {get('wifi_country')}")
+    print(f"ap_ssid       : {get('ap_ssid')}")
+    print(f"ap_passphrase : {get('ap_passphrase') or '(open hotspot)'}")
+elif mode == "get":
+    if args[0] not in WHERE:
+        sys.exit(f"unknown key: {args[0]}")
+    print(get(args[0]))
+elif mode == "check":
+    print(clean(args[0], args[1]))
+elif mode == "set":
+    pairs = [(k, clean(k, v)) for k, v in zip(args[0::2], args[1::2])]
+    for key, val in pairs:
+        section, name, _ = WHERE[key]
+        if section is None:
+            raw[name] = val
+        else:
+            if not isinstance(raw.get(section), dict):
+                raw[section] = {}
+            raw[section][name] = val
+    os.makedirs(d, exist_ok=True)
+    # under sudo: keep the file owned by whoever owns it now (the service user)
+    st = os.stat(p if os.path.exists(p) else d)
+    tmp = p + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        yaml.safe_dump(raw, f, sort_keys=False)
+        f.flush(); os.fsync(f.fileno())
+    try:
+        os.chown(tmp, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+    os.replace(tmp, p)
+    for key, val in pairs:
+        print(f"set {key}" + ("" if key in ("ts_auth_key", "ap_passphrase") else f" = {val}"))
+else:
+    sys.exit(f"bad mode {mode}")
+EOF
+)
+
+# After a write: push wifi_country to the system, restart the control app once.
+apply_changes() {
+  if [ "${1:-}" = regdom ]; then
+    # config.yaml is the source; push it to the system regulatory domain too
+    cc="$(cfg get wifi_country)"
+    if command -v raspi-config >/dev/null; then raspi-config nonint do_wifi_country "$cc" || true
+    elif command -v iw >/dev/null; then iw reg set "$cc" || true; fi
+  fi
+  # apply without a full reboot: restart the control app if it runs under systemd
+  if systemctl list-unit-files 2>/dev/null | grep -q "^piellybox"; then
+    for s in "$SVC" piellybox-dev-gui.service; do
+      if systemctl is-active --quiet "$s"; then
+        echo "restarting $s …"
+        systemctl restart "$s" || true
+      fi
+    done
+  else
+    echo "(no systemd service here — restart the app manually)"
+  fi
+}
+
+# ask <key> <question> [secret]: prompt until the answer validates; Enter keeps
+# the current value. Appends "key value" to CHANGES when it differs.
+CHANGES=()
+ask() {
+  local key="$1" question="$2" secret="${3:-}" cur shown ans val
+  cur="$(cfg get "$key")"
+  if [ -n "$secret" ]; then
+    if [ -n "$cur" ]; then shown="set — Enter keeps it"; else shown="not set — Enter skips"; fi
+  else
+    shown="$cur"
+  fi
+  while true; do
+    read -r -p "$question [$shown]: " ans || { echo; echo "aborted, nothing changed" >&2; exit 1; }
+    [ -n "$ans" ] || return 0
+    if val="$(cfg check "$key" "$ans")"; then
+      [ "$val" = "$cur" ] || CHANGES+=("$key" "$val")
+      return 0
+    fi
+  done
+}
+
 cmd="${1:-show}"
 case "$cmd" in
   show)
-    "$PY" - "$CFG_DIR" <<'EOF'
-import os, sys, yaml
-d = sys.argv[1]
-p = os.path.join(d, "config.yaml")
-raw = (yaml.safe_load(open(p)) if os.path.exists(p) else {}) or {}
-ts = raw.get("tailscale") or {}
-ap = raw.get("setup_ap") or {}
-print(f"jellyfin_url  : {raw.get('jellyfin_url', 'http://jellyfin.home.ts.net:8096')}")
-print(f"home_node     : {ts.get('home_node', 'jellyfin')}   (Tailscale host name of the Jellyfin node)")
-print(f"ts_hostname   : {ts.get('hostname', 'piellybox')}   (this device's tailnet name)")
-print(f"ts_auth_key   : {'set (used on next connect)' if ts.get('auth_key') else 'not set'}")
-print(f"wifi_country  : {raw.get('wifi_country', 'US')}")
-print(f"ap_ssid       : {ap.get('ssid', 'PiellyBox-Setup')}")
-print(f"ap_passphrase : {ap.get('passphrase', 'piellyboxsetup') or '(open hotspot)'}")
-EOF
+    cfg show
     ;;
   set)
     key="${2:?usage: piellybox-config set <$KEYS> <value>}"
     [ $# -ge 3 ] || { echo "missing value for $key" >&2; exit 1; }
-    val="$3"
-    "$PY" - "$CFG_DIR" "$key" "$val" <<'EOF'
-import os, sys, yaml
-d, key, val = sys.argv[1:4]
-# key -> (section or None, yaml key)
-WHERE = {
-    "jellyfin_url": (None, "jellyfin_url"),
-    "wifi_country": (None, "wifi_country"),
-    "home_node": ("tailscale", "home_node"),
-    "ts_auth_key": ("tailscale", "auth_key"),
-    "ap_ssid": ("setup_ap", "ssid"),
-    "ap_passphrase": ("setup_ap", "passphrase"),
-}
-if key not in WHERE:
-    sys.exit(f"unknown key: {key} ({' | '.join(WHERE)})")
-if any(ord(c) < 32 for c in val):
-    sys.exit("value must not contain control characters")
-if key == "jellyfin_url":
-    val = val.rstrip("/")
-    if not val.startswith(("http://", "https://")):
-        sys.exit("jellyfin_url must start with http:// or https://")
-elif key == "wifi_country":
-    val = val.upper()
-    if not (len(val) == 2 and val.isalpha()):
-        sys.exit("wifi_country must be a 2-letter country code")
-elif key == "ap_passphrase" and val and not (8 <= len(val) <= 63 and val.isascii()):
-    sys.exit("ap_passphrase must be 8-63 ASCII characters, or \"\" for an open hotspot")
-elif key == "ap_ssid" and not 1 <= len(val.encode()) <= 32:
-    sys.exit("ap_ssid must be 1-32 bytes")
-elif key in ("home_node", "jellyfin_url") and not val:
-    sys.exit(f"{key} must not be empty")
-p = os.path.join(d, "config.yaml")
-raw = (yaml.safe_load(open(p)) if os.path.exists(p) else {}) or {}
-section, name = WHERE[key]
-if section is None:
-    raw[name] = val
-else:
-    if not isinstance(raw.get(section), dict):
-        raw[section] = {}
-    raw[section][name] = val
-os.makedirs(d, exist_ok=True)
-# under sudo: keep the file owned by whoever owns it now (the service user)
-st = os.stat(p if os.path.exists(p) else d)
-tmp = p + ".tmp"
-fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as f:
-    yaml.safe_dump(raw, f, sort_keys=False)
-    f.flush(); os.fsync(f.fileno())
-try:
-    os.chown(tmp, st.st_uid, st.st_gid)
-except OSError:
-    pass
-os.replace(tmp, p)
-print(f"set {key}" + ("" if key in ("ts_auth_key", "ap_passphrase") else f" = {val}"))
-EOF
-    if [ "$key" = wifi_country ]; then
-      # config.yaml is the source; push it to the system regulatory domain too
-      cc="$(printf '%s' "$val" | tr '[:lower:]' '[:upper:]')"
-      if command -v raspi-config >/dev/null; then raspi-config nonint do_wifi_country "$cc" || true
-      elif command -v iw >/dev/null; then iw reg set "$cc" || true; fi
-    fi
-    # apply without a full reboot: restart the control app if it runs under systemd
-    if systemctl list-unit-files 2>/dev/null | grep -q "^piellybox"; then
-      for s in "$SVC" piellybox-dev-gui.service; do
-        if systemctl is-active --quiet "$s"; then
-          echo "restarting $s …"
-          systemctl restart "$s" || true
-        fi
-      done
-    else
-      echo "(no systemd service here — restart the app manually)"
-    fi
+    cfg set "$key" "$3"
+    if [ "$key" = wifi_country ]; then apply_changes regdom; else apply_changes; fi
+    ;;
+  setup)
+    [ -t 0 ] || { echo "setup is interactive — run it in a terminal (or use 'set')" >&2; exit 1; }
+    echo "PiellyBox setup — press Enter to keep the value in [brackets]."
+    echo
+    ask jellyfin_url "Jellyfin URL (e.g. http://jellyfin.<tailnet>.ts.net:8096)"
+    ask home_node    "Tailscale name of the Jellyfin machine"
+    ask ts_auth_key  "Tailscale auth key (tskey-auth-…, used once)" secret
+    ask wifi_country "WiFi country (2-letter code, e.g. ES)"
+    read -r -p "Change the setup hotspot name/password too? [y/N]: " yn || yn=""
+    case "$yn" in
+      [yY]*)
+        ask ap_ssid "Hotspot name"
+        cur_pw="$(cfg get ap_passphrase)"
+        while true; do
+          read -r -p "Hotspot password, 8-63 characters; 'open' for none [${cur_pw:-open}]: " ans || ans=""
+          [ -n "$ans" ] || break
+          [ "$ans" = open ] && ans=""
+          if val="$(cfg check ap_passphrase "$ans")"; then
+            [ "$val" = "$cur_pw" ] || CHANGES+=(ap_passphrase "$val")
+            break
+          fi
+        done ;;
+    esac
+    echo
+    if [ ${#CHANGES[@]} -eq 0 ]; then echo "nothing changed"; exit 0; fi
+    cfg set "${CHANGES[@]}"
+    case " ${CHANGES[*]} " in *" wifi_country "*) apply_changes regdom ;; *) apply_changes ;; esac
     ;;
   *)
-    echo "usage: piellybox-config show | set <$KEYS> <value>" >&2
+    echo "usage: piellybox-config show | setup | set <$KEYS> <value>" >&2
     exit 1;;
 esac

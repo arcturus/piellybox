@@ -97,6 +97,9 @@ set **once**, over SSH:
 ssh <user>@<pi-address>
 
 sudo piellybox-config show        # current values
+sudo piellybox-config setup       # interactive: asks for each value below in turn
+
+# or one by one:
 sudo piellybox-config set jellyfin_url http://jellyfin.home.ts.net:8096
 sudo piellybox-config set home_node jellyfin
 sudo piellybox-config set ts_auth_key tskey-auth-…
@@ -157,7 +160,13 @@ Two ways to change a setting:
    ```bash
    sudo piellybox-config show
    sudo piellybox-config set <key> <value>
+   sudo piellybox-config setup     # interactive, all the usual keys at once
    ```
+
+   `setup` asks for the Jellyfin URL, the home node name, the Tailscale auth
+   key and the WiFi country (and, if you say yes, the hotspot name/password).
+   Enter keeps the current value, an invalid answer is asked again, and
+   everything is written in one go with a single restart of the control app.
 
    | Key | `config.yaml` field | Notes |
    |---|---|---|

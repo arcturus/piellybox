@@ -221,6 +221,10 @@ image you can preseed steps 1–2 at build time or in `piellybox.yaml` instead.
    your WiFi country, over SSH:
 
 ```bash
+# asks for each value in turn (Enter keeps the current one):
+sudo piellybox-config setup
+
+# or set them one by one:
 sudo piellybox-config set jellyfin_url http://jellyfin.<tailnet>.ts.net:8096
 sudo piellybox-config set home_node <jellyfin-node-name>
 sudo piellybox-config set ts_auth_key <tskey-auth-…>
