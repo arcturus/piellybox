@@ -7,7 +7,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST=/opt/piellybox
 CONF=/etc/piellybox
-SVC_DIR="$DEST/services"
+SVC_DIR="$SRC/services"
 
 log(){ printf '\033[1;33m[piellybox]\033[0m %s\n' "$*"; }
 die(){ printf '\033[1;31m[piellybox] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -30,21 +30,27 @@ apt-get update -qq
 apt-get install -y -qq \
   python3 python3-venv python3-pip \
   chromium \
-  network-manager nmcli \
+  network-manager \
   hostapd dnsmasq \
   tailscale \
-  libcec6 cec-utils xdotool \
+  cec-utils xdotool \
   curl
 
 log "Creating service user…"
 id -u piellybox &>/dev/null || useradd --system --home "$DEST" --shell /usr/sbin/nologin piellybox
+# /dev/cec0 (cec-client) and the GPU nodes Chromium uses are group-restricted
+for g in video render audio; do
+  if getent group "$g" >/dev/null; then usermod -aG "$g" piellybox; fi
+done
 
 log "Copying files to $DEST…"
-mkdir -p "$DEST" "$CONF"
-cp -r "$SRC/src/control_app" "$DEST/src/"
-cp -r "$SRC/scripts" "$DEST/scripts"
-cp -r "$SVC_DIR/." "$DEST/services/" 2>/dev/null || true
-chmod +x "$DEST/scripts/piellybox-config"
+[ -d "$SRC/src/control_app" ] || die "run this from a checkout of the repo (no $SRC/src/control_app)"
+mkdir -p "$DEST/src/control_app" "$DEST/scripts" "$DEST/services" "$CONF"
+# trailing /. copies *contents*, so a re-run refreshes in place instead of nesting
+cp -r "$SRC/src/control_app/." "$DEST/src/control_app/"
+cp -r "$SRC/scripts/."         "$DEST/scripts/"
+cp "$SVC_DIR"/*.service        "$DEST/services/"
+chmod +x "$DEST/scripts/piellybox-config" "$DEST/scripts/watchdog.sh"
 
 log "Deploying config (kept if it already exists)…"
 if [ ! -f "$CONF/config.yaml" ]; then
@@ -56,11 +62,16 @@ fi
 cp "$SRC/config/hostapd.conf" "$CONF/hostapd.conf"
 cp "$SRC/config/dnsmasq.conf" "$CONF/dnsmasq.conf"
 chmod 600 "$CONF/config.yaml"
+# the control app runs as `piellybox` and both reads and rewrites the config
+chown -R piellybox:piellybox "$CONF"
+chmod 700 "$CONF"
 
 log "Python venv + deps…"
 python3 -m venv "$DEST/venv"
 "$DEST/venv/bin/pip" install --quiet --upgrade pip
-"$DEST/venv/bin/pip" install --quiet fastapi "uvicorn[standard]" websockets pyyaml
+"$DEST/venv/bin/pip" install --quiet -r "$DEST/src/control_app/requirements.txt"
+# $DEST is the service user's home (Chromium profile lives there)
+chown -R piellybox:piellybox "$DEST"
 
 log "AP address for pairing hotspot is baked into piellybox-hostapd.service."
 
@@ -89,15 +100,16 @@ else
 fi
 
 log "Installing systemd units…"
-for u in piellybox-control piellybox-kiosk piellybox-watchdog; do
-  cp "$DEST/services/$u.service" /etc/systemd/system/
-  systemctl daemon-reload
-  systemctl enable --now "$u".service
-done
-# AP units: installed but NOT enabled (on-demand)
-cp "$DEST/services/piellybox-hostapd.service" /etc/systemd/system/
-cp "$DEST/services/piellybox-dnsmasq.service" /etc/systemd/system/
+cp "$DEST/services/"piellybox-*.service /etc/systemd/system/
 systemctl daemon-reload
+# The distro hostapd/dnsmasq units would grab wlan0 / port 53 at boot; ours
+# (piellybox-hostapd / piellybox-dnsmasq) are started on demand by the app.
+systemctl disable --now hostapd.service dnsmasq.service 2>/dev/null || true
+systemctl unmask hostapd.service 2>/dev/null || true
+for u in piellybox-control piellybox-kiosk piellybox-watchdog; do
+  systemctl enable "$u".service
+  systemctl restart "$u".service
+done
 
 log "Done. Next steps:"
 echo "  1) Set hosts (rarely change):"

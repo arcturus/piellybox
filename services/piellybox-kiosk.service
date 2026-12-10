@@ -13,6 +13,7 @@ ExecStart=/usr/bin/chromium \
   --disable-session-crashed-bubble \
   --check-for-update-interval=31536000 \
   --incognito \
+  --remote-debugging-port=9222 \
   http://127.0.0.1:8080/
 Restart=always
 RestartSec=3

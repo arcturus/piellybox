@@ -10,11 +10,11 @@
 set -euo pipefail
 
 CFG_DIR="${PIELLYBOX_CONFIG_DIR:-/etc/piellybox}"
-SVC="piellybox-piellybox-control.service"   # on the Pi; dev VM uses piellybox-dev-gui
+SVC="piellybox-control.service"   # on the Pi; dev VM uses piellybox-dev-gui
 
 # run python from the project venv when present (has pyyaml), else system python3
 PY=python3
-for cand in /opt/piellybox/.venv/bin/python "$HOME/jellybox-deploy/piellybox/.venv/bin/python"; do
+for cand in /opt/piellybox/venv/bin/python /opt/piellybox/.venv/bin/python "$HOME/jellybox-deploy/piellybox/.venv/bin/python"; do
   [ -x "$cand" ] && PY="$cand" && break
 done
 
@@ -25,7 +25,7 @@ case "$cmd" in
 import os, sys, yaml
 d = sys.argv[1]
 p = os.path.join(d, "config.yaml")
-raw = yaml.safe_load(open(p)) if os.path.exists(p) else {}
+raw = (yaml.safe_load(open(p)) if os.path.exists(p) else {}) or {}
 ts = raw.get("tailscale", {}) or {}
 print(f"jellyfin_url : {raw.get('jellyfin_url', 'http://jellyfin.home.ts.net:8096')}")
 print(f"home_node    : {ts.get('home_node', 'jellyfin')}   (MagicDNS name of the Jellyfin node)")
@@ -43,17 +43,23 @@ EOF
 import os, sys, yaml
 d, key, val = sys.argv[1:4]
 p = os.path.join(d, "config.yaml")
-raw = yaml.safe_load(open(p)) if os.path.exists(p) else {}
+raw = (yaml.safe_load(open(p)) if os.path.exists(p) else {}) or {}
 if key == "jellyfin_url":
     raw["jellyfin_url"] = val.rstrip("/")
 else:
-    ts = raw.setdefault("tailscale", {})
-    ts["home_node"] = val
+    if not isinstance(raw.get("tailscale"), dict):
+        raw["tailscale"] = {}
+    raw["tailscale"]["home_node"] = val
 os.makedirs(d, exist_ok=True)
+# under sudo: keep the file owned by whoever owns it now (the service user)
+st = os.stat(p if os.path.exists(p) else d)
 with open(p, "w") as f:
     yaml.safe_dump(raw, f, sort_keys=False)
-try: os.chmod(p, 0o600)
-except OSError: pass
+try:
+    os.chmod(p, 0o600)
+    os.chown(p, st.st_uid, st.st_gid)
+except OSError:
+    pass
 print(f"set {key} = {val}")
 EOF
     # apply without a full reboot: restart the control app if it runs under systemd

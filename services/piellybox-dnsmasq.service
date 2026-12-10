@@ -4,7 +4,9 @@ After=piellybox-hostapd.service
 # NOT enabled by default — started/stopped on demand by the control app.
 
 [Service]
-ExecStart=/usr/sbin/dnsmasq -C /etc/piellybox/dnsmasq.conf
+# -k: stay in the foreground, otherwise dnsmasq forks and systemd (Type=simple)
+# considers the service dead and reaps it.
+ExecStart=/usr/sbin/dnsmasq -k -C /etc/piellybox/dnsmasq.conf
 Restart=no
 
 [Install]

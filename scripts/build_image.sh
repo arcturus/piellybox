@@ -17,7 +17,6 @@ set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d /tmp/piellybox-build.XXXX)"
 OUT="${1:-$PWD/piellybox-rpi4-$(date +%Y%m%d).img}"
-LOOP=""
 L1=""
 L2=""
 cleanup(){ umount "$WORK"/p2 "$WORK"/p1 2>/dev/null || true; \
@@ -87,10 +86,13 @@ log "  boot=$L1 root=$L2 mounted"
 
 ROOT="$WORK/p2"
 log "Injecting PiellyBox…"
-mkdir -p "$ROOT/opt/piellybox/src" "$ROOT/etc/piellybox" \
+mkdir -p "$ROOT/opt/piellybox/src/control_app" "$ROOT/opt/piellybox/scripts" \
+         "$ROOT/opt/piellybox/services" "$ROOT/etc/piellybox" \
          "$ROOT/etc/systemd/system/multi-user.target.wants" "$ROOT/etc/sudoers.d"
-cp -r "$SRC/src/control_app/." "$ROOT/opt/piellybox/src/"
-cp -r "$SRC/scripts/."        "$ROOT/opt/piellybox/scripts/" 2>/dev/null || true
+cp -r "$SRC/src/control_app/." "$ROOT/opt/piellybox/src/control_app/"
+cp -r "$SRC/scripts/."        "$ROOT/opt/piellybox/scripts/"
+chmod +x "$ROOT/opt/piellybox/scripts/piellybox-config" "$ROOT/opt/piellybox/scripts/watchdog.sh"
+cp "$SRC/services/"*.service   "$ROOT/opt/piellybox/services/"
 cp "$SRC/services/"*.service   "$ROOT/etc/systemd/system/"
 cp "$SRC/config/config.example.yaml" "$ROOT/etc/piellybox/config.yaml"
 cp "$SRC/config/hostapd.conf"   "$ROOT/etc/piellybox/hostapd.conf"
@@ -119,18 +121,25 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
   python3 python3-venv python3-pip ca-certificates curl gnupg \
   chromium \
-  network-manager nmcli \
+  network-manager \
   hostapd dnsmasq \
   tailscale \
-  libcec6 cec-utils xdotool
+  cec-utils xdotool
 
 useradd --system --home /opt/piellybox --shell /usr/sbin/nologin piellybox 2>/dev/null || true
-chown -R piellybox:piellybox /opt/piellybox
+for g in video render audio; do
+  if getent group "$g" >/dev/null; then usermod -aG "$g" piellybox; fi
+done
 
 # --- Python venv (arch-correct) ---
 python3 -m venv /opt/piellybox/venv
 /opt/piellybox/venv/bin/pip install --quiet --upgrade pip
-/opt/piellybox/venv/bin/pip install --quiet fastapi "uvicorn[standard]" websockets pyyaml
+/opt/piellybox/venv/bin/pip install --quiet -r /opt/piellybox/src/control_app/requirements.txt
+
+# the control app runs as `piellybox`: it owns its home and its config
+chown -R piellybox:piellybox /opt/piellybox /etc/piellybox
+chmod 700 /etc/piellybox
+chmod 600 /etc/piellybox/config.yaml
 
 CFG=/boot/firmware/config.txt
 [ -f "$CFG" ] || CFG=/boot/config.txt
@@ -138,11 +147,15 @@ grep -q '^cec_enable=1' "$CFG" 2>/dev/null || \
   printf '\n# PiellyBox: HDMI-CEC\ncec_enable=1\nhdmi_hotplug_bounce=200\n' >> "$CFG"
 
 systemctl daemon-reload
-for u in piellybox-piellybox-control piellybox-piellybox-kiosk \
-         piellybox-piellybox-watchdog tailscaled; do
+# distro hostapd/dnsmasq units must not grab wlan0 / :53 at boot; our AP units
+# stay disabled and are started on demand by the app
+systemctl disable --now hostapd.service dnsmasq.service 2>/dev/null || true
+systemctl unmask hostapd.service 2>/dev/null || true
+# --no-block: this script runs inside a oneshot unit; don't wait on the jobs
+for u in tailscaled piellybox-control piellybox-kiosk piellybox-watchdog; do
   systemctl enable "$u".service
+  systemctl --no-block start "$u".service
 done
-# AP units stay disabled (on-demand via the app)
 
 touch /opt/piellybox/.done
 EOF
@@ -151,9 +164,13 @@ chmod +x "$ROOT/opt/piellybox/firstboot.sh"
 cat > "$ROOT/etc/systemd/system/piellybox-firstboot.service" <<'EOF'
 [Unit]
 Description=PiellyBox first-boot setup (venv, CEC, user)
-After=multi-user.target
+# needs apt + pip: plug in Ethernet for the first boot (no WiFi is known yet)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/opt/piellybox/.done
 [Service]
 Type=oneshot
+TimeoutStartSec=0
 ExecStart=/opt/piellybox/firstboot.sh
 [Install]
 WantedBy=multi-user.target
@@ -164,10 +181,10 @@ piellybox ALL=(root) NOPASSWD: \
   /usr/bin/nmcli, \
   /usr/sbin/hostapd /etc/piellybox/hostapd.conf, \
   /usr/sbin/dnsmasq -C /etc/piellybox/dnsmasq.conf, \
-  /usr/bin/systemctl start piellybox-piellybox-hostapd.service, \
-  /usr/bin/systemctl stop piellybox-piellybox-hostapd.service, \
-  /usr/bin/systemctl start piellybox-piellybox-dnsmasq.service, \
-  /usr/bin/systemctl stop piellybox-piellybox-dnsmasq.service, \
+  /usr/bin/systemctl start piellybox-hostapd.service, \
+  /usr/bin/systemctl stop piellybox-hostapd.service, \
+  /usr/bin/systemctl start piellybox-dnsmasq.service, \
+  /usr/bin/systemctl stop piellybox-dnsmasq.service, \
   /usr/bin/tailscale, \
   /usr/bin/cec-client, \
   /usr/bin/xdotool
@@ -189,5 +206,6 @@ mv "$WORK/piellybox-base.img" "$OUT"
 echo
 log "Flash it:"
 echo "  sudo dd if=$OUT of=/dev/sdX bs=4M status=progress && sync"
-echo "First boot builds the venv (~2-3 min), then the PiellyBox UI appears on the TV."
+echo "First boot needs wired internet (Ethernet): it installs packages and builds"
+echo "the venv (~5 min), then starts the PiellyBox services."
 echo "Don't forget: edit /etc/piellybox/config.yaml (jellyfin_url + tailscale auth_key)."

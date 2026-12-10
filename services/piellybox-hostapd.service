@@ -1,0 +1,18 @@
+[Unit]
+Description=PiellyBox setup hotspot (hostapd on wlan0, pairing mode)
+After=network.target
+# NOT enabled by default — started/stopped on demand by the control app.
+
+[Service]
+# Take wlan0 away from NetworkManager (do NOT turn the radio off: hostapd needs
+# it), then bring up the pairing subnet and start hostapd.
+ExecStartPre=-/usr/bin/nmcli device set wlan0 managed no
+ExecStartPre=/bin/ip addr replace 192.168.4.1/24 dev wlan0
+ExecStart=/usr/sbin/hostapd /etc/piellybox/hostapd.conf
+# Hand wlan0 back to NetworkManager for client mode.
+ExecStopPost=-/bin/ip addr del 192.168.4.1/24 dev wlan0
+ExecStopPost=-/usr/bin/nmcli device set wlan0 managed yes
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

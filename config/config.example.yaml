@@ -18,6 +18,9 @@ tailscale:
 setup_ap:
   ssid: PiellyBox-Setup
   ip: 192.168.4.1
+  # Shown on the TV pairing screen. Must match wpa_passphrase in
+  # /etc/piellybox/hostapd.conf (the hotspot itself is configured there).
+  passphrase: piellyboxsetup
 
 # Populated automatically as you pair networks (SSID -> password + last_used).
 known_networks: {}
