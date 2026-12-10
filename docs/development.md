@@ -10,6 +10,26 @@ quirks — see `dev/README.md`) and the Pi install itself — the VM does not ru
 The VM is your integration target for control-app and UI changes. "It works in
 the VM" covers that software; it does not prove the install on a Pi.
 
+This is the first of the repo's three workflows (develop / install by
+downloading / flashable image — see the [README](../README.md)); the other two
+are covered in [`usage.md`](usage.md).
+
+## Without the VM: run the app locally
+
+For quick UI/state work you don't need the VM at all:
+
+```bash
+python3 -m venv .venv-dev && .venv-dev/bin/pip install -r src/control_app/requirements.txt pytest   # once
+bash dev/dev.sh run         # = python dev/run_dev.py (uses .venv-dev when present)
+# TV:    http://127.0.0.1:8080/
+# phone: http://127.0.0.1:8080/remote
+```
+
+It runs the same control app on this machine with fake WiFi/Tailscale
+(listening on `0.0.0.0:8080`, config in `~/.piellybox-dev`). It does not start
+a kiosk Chrome — open the TV page in your own browser; the kiosk / CDP /
+xdotool integration is what the VM is for.
+
 ## The loop (what you'll do 50×)
 
 ```
@@ -36,7 +56,10 @@ is a port of Debian trixie — same apt repos, same package versions, same Pytho
 3.13. So `apt` behavior and package names in the guest are close to what the Pi
 will run (tailscale comes from the same Tailscale trixie repo). What the VM
 can't test: the ARM kernel/firmware layer (CEC hardware, video decode) and the
-installer / production units.
+installer / production units. Note the guest has openbox and Chrome-for-testing
+under a dev X session, whereas the Pi kiosk is a bare Xorg started by `xinit`
+with Chromium as the only client (`scripts/kiosk-session.sh`) — that session is
+not exercised here either.
 
 Building a fresh guest is scripted — this is the first step of any new
 environment:
@@ -77,6 +100,7 @@ delete `dev/qemu/trixie-golden.qcow2`, re-run `image`. To reset a *guest* only:
 
 | Command | What it does |
 |---|---|
+| `bash dev/dev.sh run` | Run the app on **this machine** with fake WiFi/Tailscale — no VM involved |
 | `bash dev/dev.sh image` | Fetch + verify stock trixie, bake golden base (cloud-init+ssh) — one-time |
 | `bash dev/dev.sh provision` | Fresh-guest setup: Chrome, tailscale, venv, autostart, config |
 | `bash dev/dev.sh status` | One screen: VM / app state / Chrome / tunnel / guest disk |
@@ -144,11 +168,13 @@ The app is headless to you — the proof is what renders. Three techniques:
 
 ```bash
 .venv-dev/bin/pip install pytest             # once; pytest must be in the venv
-.venv-dev/bin/python -m pytest tests -q   # from the repo root — 52 tests
+.venv-dev/bin/python -m pytest tests -q   # from the repo root — 59 tests
 bash dev/dev.sh test                         # host (+ guest when the VM is up)
 ```
 
 Unit tests (`tests/test_core.py`) mock nmcli/tailscale/cec — they run anywhere.
+They also cover the generated hotspot config (`apconf.py`) and the image-build
+helpers in `scripts/lib/`.
 The VM adds the *integration* layer: real Chrome via CDP, real X11 via xdotool,
 a systemd service (the dev one, not the production units). If a change touches `pointer.py`, `app.py` WS handlers, or
 anything in `static/`, prove it in the VM with technique 1–3 above, not just
@@ -177,8 +203,11 @@ unit tests.
 
 ## When the Pi is involved
 
-Software parity is the goal, but these stay Pi-only: `scripts/install.sh` and
-the production systemd units, real HDMI-CEC remote keys (watch `cec-client -d 8`,
+Software parity is the goal, but these stay Pi-only: `scripts/install.sh`
+(whether run from a checkout, piped, or on the first boot of a
+`scripts/build_image.sh` image), the production systemd units including the
+bare-X kiosk session and the generated-config hotspot — **none of which has
+been verified on real hardware yet** — real HDMI-CEC remote keys (watch `cec-client -d 8`,
 extend `CEC_NAME_MAP` in `input_bridge.py` — not yet verified on hardware),
 Jellyfin playback performance, and client↔AP switching on the Pi's WiFi chip.
 The simulated CEC pipeline (`dev/fake-cec.py`) runs the real pump and inject
@@ -192,10 +221,14 @@ host:  ~/playground/piellybox/            ← you edit here
         src/control_app/app.py            FastAPI app, WS handlers (/ws, /ws-remote)
         src/control_app/pointer.py        CDP + xdotool pointer/keyboard sinks
         src/control_app/input_bridge.py   CEC parse → inject (TV remote)
+        src/control_app/apconf.py         renders hostapd/dnsmasq config from config.yaml (Pi hotspot)
         src/control_app/static/*.html     TV SPA, phone pair page, phone remote UI
         dev/dev.sh                        ← this toolbox
         dev/qemu/start.sh                 VM launcher (VNC 5900, SSH 2222)
         dev/run_dev.py                    dev app launcher (fake WiFi/Tailscale shims; also what the guest runs)
+        scripts/install.sh                Pi installer (checkout or piped) — not run in the VM
+        scripts/build_image.sh, lib/      flashable image builder + first-boot unit — not run in the VM
+        scripts/kiosk-session.sh          Pi kiosk X session (Chromium only) — not run in the VM
 
 guest: ~/jellybox-deploy/piellybox/       ← deploy target (source + .venv)
         ~/jb-start-all.sh                 autostart script (systemd service)

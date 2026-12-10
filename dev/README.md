@@ -5,6 +5,10 @@ fake WiFi/Tailscale by default), the SPA, kiosk Chrome and the phone remote.
 The physical bits (HDMI-CEC hardware, video decode) and the Pi install itself
 (`scripts/install.sh`, the production `piellybox-*` units) stay on the Pi.
 
+No VM needed for quick UI work: `bash dev/dev.sh run` (or
+`python dev/run_dev.py`) runs the app on this machine with fake WiFi/Tailscale
+on `http://127.0.0.1:8080/`.
+
 ## What it tests
 
 | Layer | In VM? | Notes |
@@ -12,10 +16,10 @@ The physical bits (HDMI-CEC hardware, video decode) and the Pi install itself
 | Control app + SPA + state machine | ✅ | same code as the Pi, started by `dev/run_dev.py` (not the production units) |
 | nmcli / NetworkManager client mode | ⚠️ | faked by default (`PIELLYBOX_FAKE_WIFI=1`); real only with the fake off and a USB WiFi dongle passed through or a `mac80211_hwsim` virtual radio |
 | Tailscale → real home node | ⚠️ | faked by default (`PIELLYBOX_FAKE_TAILSCALE=1`); tailscale is installed by provisioning, so the guest can join your tailnet with the fake off |
-| hostapd AP mode | ⚠️ | faked by default; needs an AP-capable adapter (hwsim or dongle) |
+| hostapd AP mode | ⚠️ | faked by default; needs an AP-capable adapter (hwsim or dongle). The Pi's hotspot units and their generated config (`apconf.py up`) are not run here |
 | Chrome kiosk + CDP / xdotool injection | ✅ | Chrome-for-testing, X11 on virtual display, watch via VNC |
 | CEC pipeline | ✅ (simulated) | `dev/fake-cec.py` emits legacy `0x46`-style key lines (not the real cec-client format); pump→parse→inject path runs end-to-end |
-| `install.sh`, production systemd units | ❌ | Pi only |
+| `install.sh`, production systemd units, bare-X kiosk session (`kiosk-session.sh`), flashable image / first boot | ❌ | Pi only — and not yet verified on hardware |
 | HDMI-CEC hardware, video decode | ❌ | Pi only |
 
 ## One-time setup (needs your sudo — I can't run these from here)
@@ -96,8 +100,11 @@ Option B — virtual radio (no hardware, good for scan/AP logic):
 # guest:
 sudo modprobe mac80211_hwsim numif=2    # two virtual radios
 sudo ip link set wlan0 up               # one as client…
-# …and run hostapd on wlan1 as the AP (e.g. a copy of config/hostapd.conf
-# with interface=wlan1)
+# …and run hostapd on wlan1 as the AP. There is no static hostapd.conf any
+# more: the config is generated from config.yaml. With `setup_ap.interface:
+# wlan1` in the config dir's config.yaml, print it with
+#   PIELLYBOX_CONFIG_DIR=<dir> .venv/bin/python src/control_app/apconf.py print
+# (prints the hostapd config, then the dnsmasq config).
 ```
 
 ## Tailscale in the VM
@@ -119,5 +126,7 @@ against a live tailnet — no Pi needed. With the default fake it is not used.
 2. Power-on video decode (Jellyfin playback performance).
 3. wlan0 client↔AP mode switching on the Pi 4's WiFi chip — the VM's adapter
    may behave differently.
-4. `scripts/install.sh`, the production systemd units and the real pairing
-   hotspot — none of them run in the dev VM.
+4. `scripts/install.sh`, the production systemd units (including the bare
+   Xorg + Chromium kiosk session), the flashable image's first boot and the
+   real pairing hotspot — none of them run in the dev VM, and none has been
+   verified on real hardware yet.

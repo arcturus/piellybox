@@ -101,6 +101,12 @@ except OSError:
 os.replace(tmp, p)
 print(f"set {key}" + ("" if key in ("ts_auth_key", "ap_passphrase") else f" = {val}"))
 EOF
+    if [ "$key" = wifi_country ]; then
+      # config.yaml is the source; push it to the system regulatory domain too
+      cc="$(printf '%s' "$val" | tr '[:lower:]' '[:upper:]')"
+      if command -v raspi-config >/dev/null; then raspi-config nonint do_wifi_country "$cc" || true
+      elif command -v iw >/dev/null; then iw reg set "$cc" || true; fi
+    fi
     # apply without a full reboot: restart the control app if it runs under systemd
     if systemctl list-unit-files 2>/dev/null | grep -q "^piellybox"; then
       for s in "$SVC" piellybox-dev-gui.service; do

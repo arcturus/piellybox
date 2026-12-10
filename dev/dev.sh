@@ -10,7 +10,7 @@
 #   status          VM, app, Chrome, tunnel, disk — one screen
 #   sync            push host source into the guest (no restart)
 #   deploy          sync + restart the guest service (app + kiosk Chrome)
-#   test            pytest on host AND guest
+#   test            pytest on host, and in the guest when the VM is up
 #   tunnel [off]    manage the host 18080 -> guest 8080 phone-UI tunnel
 #   logs [-n N]     tail the control-app log in the guest
 #   clean           free guest disk (journal, apt/pip caches)

@@ -10,9 +10,10 @@ cec_enable=1
 hdmi_hotplug_bounce=200
 ```
 
-> `scripts/install.sh` (and the first boot of a `scripts/build_image.sh` image)
-> appends exactly these two lines if `cec_enable=1` is not already there.
-> Nothing else in config.txt is touched.
+> `scripts/install.sh` appends exactly these two lines (plus the comment) if
+> `cec_enable=1` is not already there; the first boot of a
+> `scripts/build_image.sh` image runs that same installer. Nothing else in
+> config.txt is touched.
 
 ## Verify on the Pi
 
@@ -31,7 +32,8 @@ DEBUG:   [   12345]	key pressed: up (1)
 
 `CECBackend.parse_line()` matches the key *name* in such lines and injects a
 keystroke into the X11 kiosk via `xdotool`. **This mapping has not been
-verified on real hardware yet** — check what your TV actually prints.
+verified on real hardware yet** (nor has the rest of the Pi install path) —
+check what your TV actually prints.
 
 ## Button mapping (by cec-client key name)
 
@@ -51,6 +53,9 @@ you discover what your TV's remote sends.
 ## Caveats
 - CEC quality varies by TV brand. Fallback: any USB keyboard, or the phone
   remote at `http://<pi-ip>:8080/remote` (no authentication — same network only).
-- Back/Home does not return from Jellyfin to the PiellyBox UI (not implemented).
-- The kiosk must run under X11 for xdotool injection, so install on Raspberry
-  Pi OS with desktop (not Lite); Chromium --kiosk hides the rest.
+- Back/Home does not return from Jellyfin to the PiellyBox UI (not implemented;
+  see "Future work / not implemented" in the [README](../README.md)).
+- The kiosk must run under X11 for xdotool injection. No desktop is needed for
+  that: on Raspberry Pi OS Lite, `piellybox-kiosk.service` starts a bare Xorg
+  (`xinit`, display `:0`) with Chromium as its only client, and `install.sh`
+  installs the X packages and `xdotool`.

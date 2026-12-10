@@ -8,18 +8,86 @@ How to set up, use, and maintain a PiellyBox day-to-day. (For *building* it, see
 
 ### Install on the Pi
 
-Flash Raspberry Pi OS **with desktop** (64-bit; not Lite — the kiosk needs X11
-for `xdotool`), boot once with network access, then run the installer from a
-checkout (there is no `curl … | bash` path):
+There are two ways onto a Pi; both end up running the same
+`scripts/install.sh`. **Neither has been verified on real hardware yet.**
+
+#### Option A — install by downloading
+
+Flash **Raspberry Pi OS Lite (64-bit)** (no desktop needed: the kiosk starts
+its own bare X session), boot once with network access, then run the installer
+either from a checkout or piped:
 
 ```bash
-git clone <your-repo> piellybox && cd piellybox && sudo ./scripts/install.sh
+# from a checkout
+git clone <repo> piellybox && cd piellybox && sudo ./scripts/install.sh
+
+# or piped, without a checkout
+curl -fsSL <repo>/raw/main/scripts/install.sh \
+  | sudo PIELLYBOX_REPO=https://github.com/<owner>/piellybox bash
 ```
 
-The installer creates the `piellybox` service user, copies the app to
+There is no published repo URL yet, so `<repo>` / `<owner>` are placeholders.
+When piped, the script downloads the source tarball of `PIELLYBOX_REPO`
+(branch `PIELLYBOX_REF`, default `main`) and fails if neither `PIELLYBOX_REPO`
+nor `PIELLYBOX_TARBALL` is set.
+
+| Variable | Meaning |
+|---|---|
+| `PIELLYBOX_REPO` | repo URL to download from when not run from a checkout |
+| `PIELLYBOX_REF` | branch to download (default `main`) |
+| `PIELLYBOX_TARBALL` | full URL of a source tarball (overrides `PIELLYBOX_REPO`/`PIELLYBOX_REF`) |
+| `PIELLYBOX_CONFIG` | path of a ready-made `config.yaml` to install instead of the example (ignored if `/etc/piellybox/config.yaml` already exists) |
+
+The installer installs the packages (bare Xorg + xinit, Chromium,
+NetworkManager, hostapd, dnsmasq, Tailscale from its own apt repo, cec-utils,
+xdotool), creates the `piellybox` service user, copies the app to
 `/opt/piellybox`, drops `/etc/piellybox/config.yaml` (chmod 600), builds a venv,
-enables HDMI-CEC, and starts the `piellybox-control`, `piellybox-kiosk` and
-`piellybox-watchdog` services.
+writes `/etc/sudoers.d/piellybox` (only the exact commands the app runs),
+allows the kiosk service to start the X server, sets the WiFi country from
+`wifi_country`, enables HDMI-CEC, links `piellybox-config` into
+`/usr/local/bin`, and enables and starts the `piellybox-control`,
+`piellybox-kiosk` and `piellybox-watchdog` services.
+
+Re-running the installer is safe: it refreshes the code and units and leaves an
+existing `config.yaml` untouched.
+
+#### Option B — flashable image
+
+Build an SD-card image on a Linux build box (needs root for `losetup`/`mount`,
+about 8 GB free, and network):
+
+```bash
+sudo [VAR=value …] scripts/build_image.sh [output.img]
+# default output: dist/piellybox-rpi-<date>.img (+ SHA256SUMS next to it)
+sudo dd if=dist/piellybox-rpi-<date>.img of=/dev/sdX bs=4M status=progress && sync
+```
+
+The script downloads the current official Raspberry Pi OS Lite (64-bit) image
+(checked against the sha256 from the official image list), copies the PiellyBox source to `/opt/piellybox-src` and
+enables a first-boot unit. Optional settings, given as environment variables:
+
+| Variable | Effect |
+|---|---|
+| `JELLYFIN_URL` | sets `jellyfin_url` |
+| `HOME_NODE` | sets `tailscale.home_node` |
+| `TS_AUTHKEY` | sets `tailscale.auth_key` |
+| `WIFI_COUNTRY` | sets `wifi_country` (2 letters) |
+| `WIFI_SSID` / `WIFI_PASSWORD` | a network to join on first boot; also stored under `known_networks` |
+| `PI_USER` / `PI_PASSWORD` | create a login user and enable SSH (`PI_USER` requires `PI_PASSWORD`); without them the script sets up no login user and no SSH |
+
+These end up in **`piellybox.yaml` on the SD card's boot partition**. That
+partition is FAT, so after flashing you can open the card on any PC and edit
+the file (`jellyfin_url`, `tailscale.auth_key`, `wifi_country`, …) before the
+first boot.
+
+**First boot needs internet** — Ethernet, or the WiFi given as `WIFI_SSID` —
+because it installs packages. `piellybox-firstboot.service` runs
+`/opt/piellybox-src/firstboot.sh`, which waits for a network (up to about
+10 minutes), then runs the same `scripts/install.sh` as option A with
+`piellybox.yaml` as its config. If there is no network or the install fails it
+is retried on every boot until it succeeds; then `piellybox.yaml` is deleted
+from the boot partition (the config now lives in `/etc/piellybox/config.yaml`)
+and the PiellyBox UI appears on the TV.
 
 ### Tell it where home is
 
@@ -28,12 +96,16 @@ set **once**, over SSH:
 
 ```bash
 # from any machine on the same network as the Pi (or via tailscale):
-ssh pi@<pi-address>
+ssh <user>@<pi-address>
 
-sudo /opt/piellybox/scripts/piellybox-config show        # current values
-sudo /opt/piellybox/scripts/piellybox-config set jellyfin_url http://jellyfin.home.ts.net:8096
-sudo /opt/piellybox/scripts/piellybox-config set home_node jellyfin
+sudo piellybox-config show        # current values
+sudo piellybox-config set jellyfin_url http://jellyfin.home.ts.net:8096
+sudo piellybox-config set home_node jellyfin
+sudo piellybox-config set ts_auth_key tskey-auth-…
+sudo piellybox-config set wifi_country ES
 ```
+
+(With a flashable image you can preseed all of this instead — see option B.)
 
 - **`jellyfin_url`** — where the kiosk goes when everything is up. Can also be
   changed later from the TV (status screen → *Edit server*) without SSH.
@@ -42,18 +114,22 @@ sudo /opt/piellybox/scripts/piellybox-config set home_node jellyfin
   once that node is online and Jellyfin answers, PiellyBox hands off to
   Jellyfin automatically.
 
-The one-time **Tailscale auth key** (`tailscale.auth_key` in
-`/etc/piellybox/config.yaml`, from tailscale.com → admin → keys) is used
-automatically once WiFi is up and Tailscale is down, then cleared from the file.
-Reboots just rejoin the tailnet — no key needed again. (The control app reads
-the file at start; `piellybox-config set …` restarts it for you.)
+- **`ts_auth_key`** — the one-time **Tailscale auth key** (`tailscale.auth_key`
+  in `/etc/piellybox/config.yaml`, from tailscale.com → admin → keys). It is
+  used automatically once WiFi is up and Tailscale is down, then cleared from
+  the file. Reboots just rejoin the tailnet — no key needed again.
+- **`wifi_country`** — the 2-letter country code of where the box is used
+  (WiFi regulatory domain).
+
+(The control app reads the file at start; `piellybox-config set …` restarts it
+for you. All settings: [Changing settings](#changing-settings).)
 
 ### First boot with a new network
 
 1. Power on. No known WiFi → **WiFi picker** appears (TV-remote navigable).
 2. Pick the SSID. An open network connects directly. A new secured one →
-   PiellyBox starts its `PiellyBox-Setup` hotspot (WPA2); a QR code and the
-   hotspot password (`piellyboxsetup` by default) appear on screen.
+   PiellyBox starts its `PiellyBox-Setup` hotspot (WPA2 by default); a QR code
+   and the hotspot password (`piellyboxsetup` by default) appear on screen.
 3. Join the hotspot with your phone, scan the QR (or open
    `http://192.168.4.1:8080/pair`), pick the target network, type its password
    on the phone's keyboard. The phone is told to check the TV: the box drops
@@ -61,11 +137,61 @@ the file at start; `piellybox-config set …` restarts it for you.)
 4. PiellyBox connects, starts Tailscale, waits for home — then Jellyfin opens
    fullscreen.
 
-The hotspot password is set in `/etc/piellybox/hostapd.conf` (`wpa_passphrase`)
-and mirrored in `config.yaml` (`setup_ap.passphrase`), which is what the TV
-displays — change both together.
+The hotspot's name, password and address come from `setup_ap.*` in
+`/etc/piellybox/config.yaml` — the one place they are set, used both for what
+the TV displays and for the hotspot itself (see
+[Changing settings](#changing-settings)). The password is the fixed default
+`piellyboxsetup` until you change it.
 
 Every boot after that is one-touch: power on, wait for Jellyfin.
+
+### Changing settings
+
+**`/etc/piellybox/config.yaml` is the single source of truth.** There are no
+separate hostapd/dnsmasq files to edit: the hotspot's configuration is
+generated from `config.yaml` each time the hotspot starts.
+
+Two ways to change a setting:
+
+1. **`piellybox-config`** (validates the value, writes the file, restarts the
+   control app):
+
+   ```bash
+   sudo piellybox-config show
+   sudo piellybox-config set <key> <value>
+   ```
+
+   | Key | `config.yaml` field | Notes |
+   |---|---|---|
+   | `jellyfin_url` | `jellyfin_url` | must start with `http://` or `https://` |
+   | `home_node` | `tailscale.home_node` | Tailscale host name of the Jellyfin node |
+   | `ts_auth_key` | `tailscale.auth_key` | one-time key; cleared after use |
+   | `wifi_country` | `wifi_country` | 2-letter country code |
+   | `ap_ssid` | `setup_ap.ssid` | hotspot name, 1–32 bytes |
+   | `ap_passphrase` | `setup_ap.passphrase` | 8–63 ASCII characters, or `""` for an **open** hotspot |
+
+   `show` also prints `ts_hostname` (`tailscale.hostname`), which has no `set`
+   key.
+
+2. **Edit the file** (`sudo nano /etc/piellybox/config.yaml`), then
+   `sudo systemctl restart piellybox-control`. This is the only way to change
+   `device_name`, `tailscale.hostname`, `setup_ap.ip`, `setup_ap.interface`
+   and `setup_ap.channel`. Restart right after editing: the running app
+   rewrites the file from its own copy whenever it saves (e.g. after pairing a
+   network), which would drop your edit.
+
+When changes take effect:
+
+- `jellyfin_url`, `home_node`, the auth key — when the control app restarts.
+- Hotspot settings (`setup_ap.*`, and `wifi_country` for the hotspot) — **the
+  next time the hotspot starts**; what the TV shows is read when the control
+  app starts.
+- `wifi_country` as the system's WiFi regulatory domain is applied by
+  `install.sh` and by `piellybox-config set wifi_country`; after a hand edit
+  of the file, use one of those to apply it.
+
+The full list of keys and what reads each one is in
+[`architecture.md`](architecture.md#configuration-single-source-of-truth).
 
 ## 2. Day-to-day use
 
@@ -79,7 +205,9 @@ Every boot after that is one-touch: power on, wait for Jellyfin.
 | Back / Exit | Leave the re-pick picker; cancel phone pairing |
 
 Once Jellyfin has opened, Back/Home does **not** return to the PiellyBox UI
-(not implemented).
+(not implemented — the box lands in Jellyfin and stays there). Your Jellyfin
+login is kept across reboots: the kiosk's Chromium uses a persistent profile,
+not incognito.
 
 **Status screen** — shown while WiFi is up and the home link is coming up:
 
@@ -138,7 +266,8 @@ remote's keys go through `xdotool`. Both remotes can be used at once.
 
 The control app listens on all interfaces (`0.0.0.0:8080`) and has **no
 authentication**: anyone on the same network as the Pi can open the remote or
-call the API. Only use it on networks you trust.
+call the API. Only use it on networks you trust. (Deliberate for now — see
+"Future work / not implemented" in the [README](../README.md).)
 
 ## 4. Maintenance & troubleshooting
 
@@ -147,27 +276,32 @@ call the API. Only use it on networks you trust.
 | Stuck on the status screen / error screen | Status screen → *Diagnostics*; the error screen (after 60 s) names the failing step. WiFi wrong → *Re-pick network*. Tailscale dot red but WiFi green → check the home node is up (`tailscale status` from your laptop). |
 | Banner shows but home stays offline | Home node down, or its MagicDNS name differs from `home_node`. Fix: `piellybox-config set home_node <correct-name>` — or try the URL in the banner from another device on your tailnet. |
 | Jellyfin dot red (TS online) | Server not answering `GET /health` at `jellyfin_url`. Status screen → *Edit server*, or `piellybox-config set jellyfin_url …` over SSH. |
-| Forgot the Pi's address | It has a normal DHCP lease on whatever network it joined; check your router, or SSH via its tailnet name (`ssh pi@<hostname>.<tailnet>`). |
+| Forgot the Pi's address | It has a normal DHCP lease on whatever network it joined; check your router, or SSH via its tailnet name (`ssh <user>@<hostname>.<tailnet>`). |
 | Full reset of a bad state | `sudo systemctl restart piellybox-control` — the state machine re-observes from zero. |
+| WiFi needs a click-through page (hotel, café) | Captive portals are not handled; PiellyBox cannot get through them on its own. |
 | Forget a saved network | Remove its entry under `known_networks:` in `/etc/piellybox/config.yaml`, delete its NetworkManager profile (`sudo nmcli connection delete id <ssid>` — the watchdog reconnects saved profiles), restart the control service. |
 
 **Useful SSH one-liners:**
 
 ```bash
-sudo /opt/piellybox/scripts/piellybox-config show          # current hosts
+sudo piellybox-config show                                  # current settings
 journalctl -u piellybox-control -f                         # live app log
+journalctl -u piellybox-kiosk -f                           # kiosk (Xorg + Chromium) log
+journalctl -u piellybox-firstboot                          # flashable image: first-boot install log
 tailscale status                                            # tailnet view from the Pi
 sudo cat /etc/piellybox/config.yaml                         # full config (secrets inside)
 ```
 
-`config.yaml` holds secrets (Tailscale key until it is used, WiFi passwords) — it is
-`chmod 600`; don't commit or paste it anywhere.
+`config.yaml` holds secrets (Tailscale key until it is used, WiFi passwords, the
+hotspot passphrase) — it is `chmod 600`; don't commit or paste it anywhere.
 
 ## 5. What the Pi only gives you
 
 The screens, the pairing page and the phone remote also run in the QEMU dev
 VM, but there the app runs with fake WiFi/Tailscale and the installer, the
-systemd units and the hotspot are not exercised. Hardware-only pieces are
+systemd units (including the bare-X kiosk session) and the hotspot are not
+exercised — the whole Pi install path is not yet verified on hardware.
+Hardware-only pieces are
 HDMI-CEC with a *real* TV remote (not yet verified; key names can vary by
 brand — see `hw/cec.md`), and Jellyfin video-decode performance. WiFi
 client↔AP switching on the Pi's chip is exercised for real only on hardware.

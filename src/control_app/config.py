@@ -9,7 +9,7 @@ Modules:
   input_bridge.py  InputBackend protocol, CEC mapping, WebRemote stub seam
   app.py           FastAPI: WebSocket status, /pair phone page, kiosk SPA
 
-Run (dev, any Linux box):  uvicorn app:app --host 127.0.0.1 --port 8080
+Run (dev, any Linux box):  python dev/run_dev.py   (fake WiFi/Tailscale, :8080)
 On the Pi piellybox-control.service runs it and piellybox-kiosk.service points
 Chromium --kiosk at it.
 """
@@ -92,7 +92,8 @@ class Config:
             setup_ap_passphrase=str(ap.get("passphrase", cls().setup_ap_passphrase) or ""),
             setup_ap_interface=str(ap.get("interface") or "wlan0"),
             setup_ap_channel=int(ap.get("channel") or 6),
-            wifi_country=str(raw.get("wifi_country") or "").upper(),
+            # key absent -> default; explicitly empty -> leave the regdomain alone
+            wifi_country=str(raw.get("wifi_country", cls().wifi_country) or "").upper(),
             known_networks=nets,
         )
 

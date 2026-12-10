@@ -9,6 +9,107 @@ No keyboard, no mouse required. The TV's own remote drives the PiellyBox
 screens over HDMI-CEC (the key mapping is not yet verified on a real TV — see
 [`hw/cec.md`](hw/cec.md)); your phone is a second mouse/keyboard.
 
+## Three ways to use this repo
+
+| Workflow | For | Start here |
+|---|---|---|
+| **Develop** | working on the app/UI on any Linux box, no Pi needed | `bash dev/dev.sh run` |
+| **Install by downloading** | a Pi already running Raspberry Pi OS Lite (64-bit) | `sudo ./scripts/install.sh` |
+| **Flashable image** | an SD card image that installs itself on first boot | `sudo scripts/build_image.sh` |
+
+> The two Pi paths (installer and image) are **not yet verified on real
+> hardware**; the dev VM does not exercise them. See
+> [Future work](#future-work--not-implemented).
+
+### 1. Develop
+
+The control app is platform-agnostic; run it locally to work on the UI/state:
+
+```bash
+python3 -m venv .venv-dev && source .venv-dev/bin/activate
+pip install -r src/control_app/requirements.txt pytest
+bash dev/dev.sh run              # = python dev/run_dev.py: fake WiFi + Tailscale, listens on 0.0.0.0:8080
+# open http://127.0.0.1:8080 (TV) and http://127.0.0.1:8080/remote (phone)
+python -m pytest tests -q        # 59 unit tests, run from the repo root
+```
+
+On the Pi, `nmcli`/`tailscale`/`cec-client` are real; here they're mocked by the
+tests and by the dev shim (`dev/run_dev.py`) so the UI is fully navigable.
+
+**Day-to-day development happens against the QEMU dev VM** — it runs the app
+(via `dev/run_dev.py`, with fake WiFi/Tailscale), kiosk Chrome, the phone remote
+and CDP. It does not exercise `install.sh` or the production systemd units. The
+whole loop is one command: `bash dev/dev.sh deploy`. See
+[`docs/development.md`](docs/development.md) and [`dev/README.md`](dev/README.md).
+
+### 2. Install by downloading
+
+On a Pi running **Raspberry Pi OS Lite (64-bit)** with network access (no
+desktop needed — the kiosk brings its own bare X session):
+
+```bash
+# from a checkout
+git clone <repo> piellybox && cd piellybox && sudo ./scripts/install.sh
+
+# or piped, without a checkout
+curl -fsSL <repo>/raw/main/scripts/install.sh \
+  | sudo PIELLYBOX_REPO=https://github.com/<owner>/piellybox bash
+```
+
+There is **no published repo URL yet** (`DEFAULT_REPO` in `install.sh` is
+empty), so `<repo>` / `<owner>` are placeholders: when the script is piped you
+must pass `PIELLYBOX_REPO` (or `PIELLYBOX_TARBALL`) yourself.
+
+| Variable | Meaning |
+|---|---|
+| `PIELLYBOX_REPO` | repo URL to download from when not run from a checkout |
+| `PIELLYBOX_REF` | branch to download (default `main`) |
+| `PIELLYBOX_TARBALL` | full URL of a source tarball (overrides `PIELLYBOX_REPO`/`PIELLYBOX_REF`) |
+| `PIELLYBOX_CONFIG` | path of a ready-made `config.yaml` to install (only used when none exists yet) |
+
+The installer adds the packages (Xorg + xinit, Chromium, NetworkManager,
+hostapd, dnsmasq, Tailscale, cec-utils, xdotool), the `piellybox` service user,
+the venv, a sudoers file limited to the commands the app runs, the systemd
+units (`piellybox-control`, `piellybox-kiosk`, `piellybox-watchdog`), the WiFi
+country and HDMI-CEC. Re-running it is safe: it refreshes code and units and
+keeps an existing `/etc/piellybox/config.yaml`. Then do the
+[first-run setup](#first-run-setup). Details: [`docs/usage.md`](docs/usage.md).
+
+### 3. Flashable image
+
+On a Linux build box (root, `losetup`, ~8 GB free, network):
+
+```bash
+sudo [VAR=value …] scripts/build_image.sh [output.img]
+# e.g.
+sudo JELLYFIN_URL=http://jellyfin.<tailnet>.ts.net:8096 HOME_NODE=jellyfin \
+     TS_AUTHKEY=tskey-auth-… WIFI_COUNTRY=ES \
+     WIFI_SSID=MyWifi WIFI_PASSWORD=secret \
+     PI_USER=pi PI_PASSWORD=changeme \
+     scripts/build_image.sh
+# → dist/piellybox-rpi-<date>.img (+ dist/SHA256SUMS); flash it:
+sudo dd if=dist/piellybox-rpi-<date>.img of=/dev/sdX bs=4M status=progress && sync
+```
+
+The script downloads the current official **Raspberry Pi OS Lite (64-bit)**
+image, adds the PiellyBox source and a first-boot unit, and writes the result
+to `dist/`. All variables are optional:
+
+| Variable | Effect |
+|---|---|
+| `JELLYFIN_URL`, `HOME_NODE`, `TS_AUTHKEY`, `WIFI_COUNTRY` | written into the image's config (`jellyfin_url`, `tailscale.home_node`, `tailscale.auth_key`, `wifi_country`) |
+| `WIFI_SSID` / `WIFI_PASSWORD` | a WiFi network to join on first boot (also saved under `known_networks`) |
+| `PI_USER` / `PI_PASSWORD` | create a login user and enable SSH (`PI_USER` needs `PI_PASSWORD`) |
+
+The config is the file `piellybox.yaml` on the SD card's **boot partition**
+(FAT), so it can still be edited on any PC after flashing and before the first
+boot. **The first boot needs internet** — Ethernet, or the preseeded WiFi —
+because it runs the same `scripts/install.sh` as workflow 2
+(`piellybox-firstboot.service` → `/opt/piellybox-src/firstboot.sh`); if there
+is no network or the install fails, it is retried on every boot until it
+succeeds. After that `piellybox.yaml` is removed from the boot partition and
+the config lives in `/etc/piellybox/config.yaml`.
+
 ## What it does (the loop)
 
 ```
@@ -49,7 +150,7 @@ long as the box holds a tailnet IP.
 ![error](docs/screenshots/error.png)
 
 **Phone pairing** — a new secured network needs a passphrase: PiellyBox flips into
-its own `PiellyBox-Setup` hotspot (WPA2; its password is shown on the TV) and shows
+its own `PiellyBox-Setup` hotspot (WPA2 by default; its password is shown on the TV) and shows
 a QR on the TV; the phone joins it and types the target network's password on its
 real keyboard (no assumptions about the phone's own network).
 ![pairing](docs/screenshots/pairing.png)
@@ -69,7 +170,9 @@ tap/click, scroll, plus a virtual keyboard for typing. The control app listens o
 can drive the box.
 ![remote](docs/screenshots/remote.png)
 
-**Kiosk** — where you end up: Jellyfin fullscreen in Chromium.
+**Kiosk** — where you end up: Jellyfin fullscreen in Chromium. The kiosk uses a
+persistent Chromium profile (not incognito), so the Jellyfin login survives
+reboots.
 ![kiosk](docs/screenshots/kiosk.png)
 
 ## Password entry (no keyboard) — hotspot pairing
@@ -83,15 +186,24 @@ The box then drops the hotspot and the result appears on the TV. No assumptions
 about the phone's own network. (An unknown *open* network picked on the TV
 connects directly, no pairing.)
 
+The hotspot's name, passphrase and address come from `setup_ap.*` in
+`/etc/piellybox/config.yaml` — the same values the TV shows; an empty
+passphrase makes it an open hotspot. See
+[`docs/usage.md`](docs/usage.md#changing-settings).
+
 ## Layout
 
 ```
 config/            config.example.yaml  → copied to /etc/piellybox/config.yaml
+                   (the single source of truth, hotspot settings included)
 src/control_app/   FastAPI app: state machine, WiFi/Tailscale wrappers,
-                   TV kiosk SPA (static/), phone-pairing endpoint, CEC bridge
+                   TV kiosk SPA (static/), phone-pairing endpoint, CEC bridge,
+                   apconf.py (renders the hotspot's hostapd/dnsmasq config)
 services/          systemd units (control, kiosk, hostapd, dnsmasq, watchdog)
-scripts/           install.sh (canonical: flash base OS, run it from a checkout),
-                   build_image.sh (experimental full-SD-image builder),
+scripts/           install.sh (the one installer: from a checkout or piped),
+                   build_image.sh (flashable image; runs install.sh on first
+                   boot) + lib/ (its helpers and the first-boot unit),
+                   kiosk-session.sh (the kiosk's X session: Chromium only),
                    piellybox-config (host CLI), watchdog.sh
 hw/                hardware notes: power, case, HDMI-CEC enablement
 docs/              usage.md — end-user guide (setup, TV remote, phone mouse,
@@ -100,60 +212,24 @@ docs/              usage.md — end-user guide (setup, TV remote, phone mouse,
 tests/             unit tests with mocked nmcli/tailscale/cec-client
 ```
 
-## Quick start (dev on any Linux box)
-
-The control app is platform-agnostic; run it here to develop the UI/state:
-
-```bash
-python3 -m venv .venv-dev && source .venv-dev/bin/activate
-pip install -r src/control_app/requirements.txt pytest
-python dev/run_dev.py            # fake WiFi + Tailscale, listens on 0.0.0.0:8080
-# open http://127.0.0.1:8080
-python -m pytest tests -q        # 52 unit tests, run from the repo root
-```
-
-On the Pi, `nmcli`/`tailscale`/`cec-client` are real; here they're mocked by the
-tests and by the dev shim (`dev/run_dev.py`) so the UI is fully navigable.
-
-**Day-to-day development happens against the QEMU dev VM** — it runs the app
-(via `dev/run_dev.py`, with fake WiFi/Tailscale), kiosk Chrome, the phone remote
-and CDP. It does not exercise `install.sh` or the production systemd units. The
-whole loop is one command: `bash dev/dev.sh deploy`. See
-[`docs/development.md`](docs/development.md) and [`dev/README.md`](dev/README.md).
-
-## Flashing (on the Pi)
-
-Canonical path: flash official Raspberry Pi OS 64-bit **with desktop** (not Lite —
-the kiosk needs X11 for `xdotool`), boot once with network access, then run the
-installer from a checkout (there is no `curl … | bash` path):
-
-```bash
-git clone <your-repo> piellybox && cd piellybox && sudo ./scripts/install.sh
-```
-
-That's it — packages, files, venv, systemd units (`piellybox-control`,
-`piellybox-kiosk`, `piellybox-watchdog`) and HDMI-CEC are all wired by
-the installer. `scripts/build_image.sh` (prebuilt full SD image) is an
-**experimental convenience**, not the supported path: it needs root + `losetup`
-on a real Linux build box, tracks the official image's partition layout (which
-changes upstream), and saves no first-boot steps — its first boot needs wired
-Ethernet (apt + pip run before any WiFi is known), and you still set hosts +
-pair a network either way. Revisit it only if we ever deploy multiple
-Pis or want a zero-setup demo image.
-
 ## First-run setup
 
-1. Put your one-time Tailscale **auth key** (from tailscale.com) in
-   `/etc/piellybox/config.yaml` (`tailscale.auth_key`). It is used automatically
-   once WiFi is up and Tailscale is down, then cleared from the file. (The
-   pairing page has no auth-key field.)
-2. Set your hosts once, over SSH (this also restarts the control app, so the
-   edited config is picked up):
+Everything is configured in one file, `/etc/piellybox/config.yaml` (edit it, or
+use `piellybox-config`, which also restarts the control app). With a flashable
+image you can preseed steps 1–2 at build time or in `piellybox.yaml` instead.
+
+1. Set your hosts, the one-time Tailscale **auth key** (from tailscale.com) and
+   your WiFi country, over SSH:
 
 ```bash
-sudo /opt/piellybox/scripts/piellybox-config set jellyfin_url http://jellyfin.<tailnet>.ts.net:8096
-sudo /opt/piellybox/scripts/piellybox-config set home_node <jellyfin-node-name>
+sudo piellybox-config set jellyfin_url http://jellyfin.<tailnet>.ts.net:8096
+sudo piellybox-config set home_node <jellyfin-node-name>
+sudo piellybox-config set ts_auth_key <tskey-auth-…>
+sudo piellybox-config set wifi_country <XX>
 ```
+
+2. The auth key is used automatically once WiFi is up and Tailscale is down,
+   then cleared from the file. (The pairing page has no auth-key field.)
 
 3. Boot with no known network → WiFi picker appears.
 4. Pick a network. A new secured one: pair your phone via the `PiellyBox-Setup`
@@ -163,3 +239,27 @@ Done — every reboot after that is one-touch: power on, wait for Jellyfin.
 
 **Day-to-day use** (TV remote keys, status screen, phone-as-mouse, the URL
 banner, troubleshooting) → [`docs/usage.md`](docs/usage.md).
+
+## Future work / not implemented
+
+Current behaviour, stated plainly, and what would change it:
+
+- **No authentication.** The control API, the phone remote (`/remote`) and the
+  pairing page (`/pair`) are open to anyone on the same network — deliberate
+  for now, so connecting a phone is easy. Anyone on that network can drive the
+  box. *Future:* some form of pairing/auth.
+- **No way back from Jellyfin.** Once the kiosk has navigated to Jellyfin it
+  stays there; Back/Home on the remote does not return to the PiellyBox
+  screens. *Future:* a way back to the status screen.
+- **Captive-portal WiFi is not handled.** Networks that need a click-through
+  page (hotels, cafés) are not detected or handled. *Future:* captive-portal
+  support.
+- **Fixed default hotspot passphrase.** The setup hotspot uses
+  `piellyboxsetup` unless you change `setup_ap.passphrase` in `config.yaml`
+  (`sudo piellybox-config set ap_passphrase …`). *Future:* a per-device
+  passphrase.
+- **Not yet verified on real hardware.** The CEC key mapping
+  ([`hw/cec.md`](hw/cec.md)) and the whole Pi install path (`install.sh`, the
+  flashable image and its first boot, the bare-X kiosk, the production units,
+  the hotspot) have not been run on a real Pi yet. The dev VM does not
+  exercise `install.sh` or the production units.
