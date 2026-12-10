@@ -1,0 +1,27 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+*.img
+*.img.xz
+# never commit real secrets (the example stays)
+config/config.yaml
+
+# local dev environment / caches
+.venv-dev/
+*.pid
+*.sock
+
+# QEMU dev harness: VM disks, generated seed/firmware state, local secrets
+*.qcow2
+dev/qemu/seed.iso
+dev/qemu/OVMF_VARS.fd
+dev/qemu/.user-data.built
+dev/qemu/.golden-build/
+dev/qemu/.provision-config.yaml
+dev/qemu/id_ed25519
+dev/qemu/id_ed25519.pub
+
+# screenshots / recordings captured from the guest
+shots-guest/

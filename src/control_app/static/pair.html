@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>PiellyBox Setup</title>
+<style>
+  :root{--bg:#0b0f14;--panel:#121922;--line:#1f2a37;--txt:#e8eef5;--dim:#8fa1b3;--acc:#ffb020;--ok:#39d98a}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,sans-serif;padding:24px 18px 60px}
+  h1{font-size:22px;margin:0 0 4px}.h1 b{color:var(--acc)}
+  .dim{color:var(--dim);font-size:14px;line-height:1.5}
+  label{display:block;margin:18px 0 6px;font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+  select,input[type=password],input[type=text]{width:100%;background:var(--panel);border:1px solid var(--line);
+    color:var(--txt);border-radius:10px;padding:14px;font-size:17px}
+  .row{display:flex;gap:10px;align-items:center;margin-top:8px}
+  .chk{font-size:15px;color:var(--txt)}
+  button{width:100%;margin-top:22px;background:var(--acc);color:#1a1200;border:0;border-radius:12px;
+    padding:16px;font-size:18px;font-weight:700}
+  button:disabled{opacity:.5}
+  .status{margin-top:14px;font-size:15px;min-height:20px}
+  .ok{color:var(--ok)}.err{color:#ff5d5d}
+  .qr{width:180px;height:180px;margin:18px auto;background:#fff;border-radius:12px;display:flex;
+    align-items:center;justify-content:center;color:#111;font-size:13px;text-align:center;padding:10px}
+</style>
+</head>
+<body>
+  <h1>Jelly<b>Box</b> Setup</h1>
+  <p class="dim">You're connected to the setup hotspot. Pick the network you actually want to use, and type its password on this phone's keyboard.</p>
+
+  <label for="ssid">Network (SSID)</label>
+  <select id="ssid"><option value="">Loading networks…</option></select>
+  <div class="dim" id="known-hint" style="margin-top:6px;display:none">★ PiellyBox already knows this network — password optional.</div>
+
+  <label for="pass">Password</label>
+  <input type="password" id="pass" autocomplete="off" placeholder="leave blank if open" />
+
+  <div class="row">
+    <input type="checkbox" id="remember" checked style="width:auto" />
+    <span class="chk">Remember this network for next time</span>
+  </div>
+
+  <button id="go" disabled>Connect PiellyBox</button>
+  <div class="status" id="st"></div>
+
+<script>
+// JB_API_BASE: where the control app lives. Empty = same origin (the real
+// setup hotspot). Overridable via ?base=... for demos/tests, e.g. when the
+// phone page is served from a different host than the API.
+const BASE=(new URLSearchParams(location.search).get('base')||'').replace(/\/$/,'');
+const ssidSel=document.getElementById('ssid');
+const passInp=document.getElementById('pass');
+const goBtn=document.getElementById('go');
+const st=document.getElementById('st');
+
+async function loadNets(){
+  try{
+    const nets=await (await fetch(BASE+'/api/scan')).json();
+    if(!nets.length){ ssidSel.innerHTML='<option value="">No networks found</option>'; return; }
+    // known first, then by signal
+    nets.sort((a,b)=>(b.known-a.known)||(b.signal-a.signal));
+    ssidSel.innerHTML='';
+    nets.forEach(n=>{
+      const o=document.createElement('option');
+      o.value=n.ssid;
+      o.textContent=(n.known?'★ ':'')+n.ssid+'  ('+n.signal+')';
+      ssidSel.appendChild(o);
+    });
+    goBtn.disabled=false;
+  }catch(e){ st.textContent='Could not read scan.'; }
+}
+
+// show a hint when the picked network is already known to PiellyBox
+ssidSel.addEventListener('change',()=>{
+  const known=(window._knownNets||[]).includes(ssidSel.value);
+  document.getElementById('known-hint').style.display=known?'block':'none';
+});
+
+async function loadConfig(){ try{ window._knownNets=await (await fetch(BASE+'/api/config')).json().then(c=>c.known_networks||[]); }catch(e){} }
+loadConfig();
+
+goBtn.addEventListener('click', async ()=>{
+  const ssid=ssidSel.value;
+  if(!ssid){ st.textContent='Pick a network.'; return; }
+  goBtn.disabled=true; st.textContent='Connecting…';
+  try{
+    const r=await fetch(BASE+'/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ssid, password:passInp.value, remember:document.getElementById('remember').checked})});
+    const j=await r.json();
+    if(j.ok){ st.className='status ok'; st.textContent='✅ Connected to '+ssid+'. PiellyBox is now reaching home — check the TV.'; }
+    else { st.className='status err'; st.textContent='Connection failed. Try again or check the password.'; goBtn.disabled=false; }
+  }catch(e){ st.className='status err'; st.textContent='Request failed.'; goBtn.disabled=false; }
+});
+
+loadNets();
+</script>
+</body>
+</html>

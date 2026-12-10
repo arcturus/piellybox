@@ -1,0 +1,67 @@
+#cloud-config
+hostname: piellybox-dev
+chpasswd:
+  expire: false
+  users:
+    - name: ubuntu
+      password: piellybox
+      type: text
+users:
+  - name: ubuntu
+    gecos: PiellyBox Dev
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys:
+      # filled by start.sh from the host keypair (dev/q/id_ed25519.pub)
+      __PIELLYBOX_SSH_PUBKEY__
+write_files: []   # (golden base ships cloud-init + ssh; nothing to bake in)
+packages:
+  # NOTE: every name here must exist in trixie main — cloud-init's apt pass
+  # fails as a whole if one is missing (tailscale comes from Tailscale's own
+  # repo, installed by provision-vm.sh; libasound2 is "libasound2t64" on trixie)
+  - python3-venv
+  - python3-pip
+  - unzip
+  - network-manager
+  - hostapd
+  - dnsmasq-base
+  - xdotool
+  - x11-xserver-utils
+  - cec-utils      # pulls libcec6 (HDMI-CEC, same libs as the Pi)
+  - openbox
+  - xinit
+  - scrot          # screenshots via dev.sh shot
+  - libasound2t64  # Chrome-for-testing shared-lib dep (system path, no local-libs hack)
+runcmd:
+  # NetworkManager owns the interfaces (disable conflicting stock units)
+  - systemctl disable --now systemd-networkd-wait-online.service
+  - systemctl enable --now NetworkManager.service
+  # X11 on a virtual display with a minimal WM — the kiosk target in dev
+  - |
+    cat > /etc/systemd/system/piellybox-x.service <<'UNIT'
+    [Unit]
+    Description=Dev X11 session (openbox)
+    After=network.target
+    [Service]
+    # root: a non-root user cannot open the virtual console (vt1) in a headless VM
+    ExecStart=/usr/lib/xorg/Xorg :0 vt1 -nolisten tcp
+    Restart=always
+    [Install]
+    WantedBy=multi-user.target
+    UNIT
+  - |
+    cat > /etc/systemd/system/piellybox-wm.service <<'UNIT'
+    [Unit]
+    Description=Dev window manager (openbox)
+    After=piellybox-x.service
+    Requires=piellybox-x.service
+    [Service]
+    User=ubuntu
+    Environment=DISPLAY=:0
+    ExecStart=/usr/bin/openbox
+    Restart=always
+    [Install]
+    WantedBy=multi-user.target
+    UNIT
+  - systemctl daemon-reload
+  - systemctl enable --now piellybox-x.service piellybox-wm.service

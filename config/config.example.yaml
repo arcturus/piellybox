@@ -1,0 +1,23 @@
+# PiellyBox config — copied to /etc/piellybox/config.yaml by install.sh
+# (chmod 600). Edit here before first boot, or via the phone pairing page.
+
+device_name: piellybox
+
+# Where your home Jellyfin lives on the tailnet (MagicDNS). Change me!
+jellyfin_url: http://jellyfin.home.ts.net:8096
+
+tailscale:
+  # One-time auth key from https://login.tailscale.com/admin/settings/keys
+  # Single-use: it is cleared automatically after a successful first connect.
+  auth_key: ""
+  hostname: piellybox
+  # MagicDNS name of the node that runs Jellyfin (what we look for in
+  # `tailscale status`). The TV shows a direct-URL banner if this won't resolve.
+  home_node: jellyfin
+
+setup_ap:
+  ssid: PiellyBox-Setup
+  ip: 192.168.4.1
+
+# Populated automatically as you pair networks (SSID -> password + last_used).
+known_networks: {}

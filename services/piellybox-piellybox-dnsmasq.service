@@ -1,0 +1,11 @@
+[Unit]
+Description=PiellyBox setup hotspot DHCP (dnsmasq on wlan0)
+After=piellybox-hostapd.service
+# NOT enabled by default — started/stopped on demand by the control app.
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq -C /etc/piellybox/dnsmasq.conf
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

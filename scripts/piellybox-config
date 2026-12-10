@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# piellybox-config — one-time setup over SSH for the hosts that rarely change.
+#
+#   sudo piellybox-config show
+#   sudo piellybox-config set jellyfin_url http://100.64.0.7:8096
+#   sudo piellybox-config set home_node media-server
+#
+# Edits the PiellyBox config (PIELLYBOX_CONFIG_DIR, default /etc/piellybox) and
+# restarts the control service so the state machine picks up the new values.
+set -euo pipefail
+
+CFG_DIR="${PIELLYBOX_CONFIG_DIR:-/etc/piellybox}"
+SVC="piellybox-piellybox-control.service"   # on the Pi; dev VM uses piellybox-dev-gui
+
+# run python from the project venv when present (has pyyaml), else system python3
+PY=python3
+for cand in /opt/piellybox/.venv/bin/python "$HOME/jellybox-deploy/piellybox/.venv/bin/python"; do
+  [ -x "$cand" ] && PY="$cand" && break
+done
+
+cmd="${1:-show}"
+case "$cmd" in
+  show)
+    "$PY" - "$CFG_DIR" <<'EOF'
+import os, sys, yaml
+d = sys.argv[1]
+p = os.path.join(d, "config.yaml")
+raw = yaml.safe_load(open(p)) if os.path.exists(p) else {}
+ts = raw.get("tailscale", {}) or {}
+print(f"jellyfin_url : {raw.get('jellyfin_url', 'http://jellyfin.home.ts.net:8096')}")
+print(f"home_node    : {ts.get('home_node', 'jellyfin')}   (MagicDNS name of the Jellyfin node)")
+print(f"ts_hostname  : {ts.get('hostname', 'piellybox')}   (this device's tailnet name)")
+EOF
+    ;;
+  set)
+    key="${2:?usage: piellybox-config set <jellyfin_url|home_node> <value>}"
+    val="${3:?missing value for $key}"
+    case "$key" in
+      jellyfin_url|home_node) : ;;
+      *) echo "unknown key: $key (jellyfin_url | home_node)" >&2; exit 1;;
+    esac
+    "$PY" - "$CFG_DIR" "$key" "$val" <<'EOF'
+import os, sys, yaml
+d, key, val = sys.argv[1:4]
+p = os.path.join(d, "config.yaml")
+raw = yaml.safe_load(open(p)) if os.path.exists(p) else {}
+if key == "jellyfin_url":
+    raw["jellyfin_url"] = val.rstrip("/")
+else:
+    ts = raw.setdefault("tailscale", {})
+    ts["home_node"] = val
+os.makedirs(d, exist_ok=True)
+with open(p, "w") as f:
+    yaml.safe_dump(raw, f, sort_keys=False)
+try: os.chmod(p, 0o600)
+except OSError: pass
+print(f"set {key} = {val}")
+EOF
+    # apply without a full reboot: restart the control app if it runs under systemd
+    if systemctl list-unit-files 2>/dev/null | grep -q "^piellybox"; then
+      for s in "$SVC" piellybox-dev-gui.service; do
+        if systemctl is-active --quiet "$s"; then
+          echo "restarting $s …"
+          systemctl restart "$s" || true
+        fi
+      done
+    else
+      echo "(no systemd service here — restart the app manually)"
+    fi
+    ;;
+  *)
+    echo "usage: piellybox-config show | set <jellyfin_url|home_node> <value>" >&2
+    exit 1;;
+esac

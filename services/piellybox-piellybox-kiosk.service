@@ -1,0 +1,22 @@
+[Unit]
+Description=PiellyBox kiosk launcher (Chromium fullscreen)
+After=piellybox-control.service
+Requires=piellybox-control.service
+
+[Service]
+# Wait for the control app to be listening before launching Chromium.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/api/config >/dev/null && break; sleep 1; done'
+ExecStart=/usr/bin/chromium \
+  --kiosk \
+  --noerrdialogs \
+  --disable-infobars \
+  --disable-session-crashed-bubble \
+  --check-for-update-interval=31536000 \
+  --incognito \
+  http://127.0.0.1:8080/
+Restart=always
+RestartSec=3
+User=piellybox
+
+[Install]
+WantedBy=multi-user.target graphical.target

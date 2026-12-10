@@ -1,0 +1,17 @@
+[Unit]
+Description=PiellyBox control app (FastAPI kiosk backend)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/piellybox/src/control_app
+Environment="PIELLYBOX_CONFIG_DIR=/etc/piellybox"
+Environment="DISPLAY=:0"
+ExecStart=/opt/piellybox/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8080
+Restart=always
+RestartSec=3
+# secrets + tailscale state need root; run as dedicated user otherwise
+User=piellybox
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Dev runner — boots the control app with hardware shims + fake-CEC pipeline,
+so the ENTIRE UI flow (splash -> picker -> connecting -> status -> ready) is
+drivable on a box without WiFi/Tailscale/CEC.
+
+    PIELLYBOX_CONFIG_DIR=... python3 dev/run_dev.py   # uvicorn on :8080
+
+Env knobs:
+  PIELLYBOX_FAKE_WIFI=1 / PIELLYBOX_FAKE_TAILSCALE=1   (on by default here)
+  FAKE_WIFI_CONNECT_S, FAKE_TS_UP_S, FAKE_HOME_ONLINE_S  (timings)
+  PIELLYBOX_CEC_CMD      -> path to the fake cec-client (see dev/cec-emitter.sh)
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src" / "control_app"))
+
+# writable config dir for the dev box (never touch /etc/piellybox)
+os.environ.setdefault("PIELLYBOX_CONFIG_DIR", str(Path.home() / ".piellybox-dev"))
+os.environ.setdefault("PIELLYBOX_FAKE_WIFI", "1")
+os.environ.setdefault("PIELLYBOX_FAKE_TAILSCALE", "1")
+
+# unique CEC FIFO per instance — stale emitters from earlier runs would share
+# a fixed path and the kernel distributes FIFO writes among open readers, so
+# keypresses could be swallowed by dead instances. The live path is published
+# for drivers (dev/cec-emitter.sh reads PIELLYBOX_CEC_FIFO).
+import tempfile
+_fifo = os.path.join(tempfile.gettempdir(), f"jb-cec-in-{os.getpid()}")
+try:
+    os.mkfifo(_fifo)
+except FileExistsError:
+    pass
+os.environ.setdefault("PIELLYBOX_CEC_FIFO", _fifo)
+Path("/tmp/jb-cec-fifo-path").write_text(_fifo + "\n")
+
+import shim  # noqa: E402
+
+shim.install()
+
+from app import app  # noqa: E402,F401  (must come AFTER shim.install())
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=8080)

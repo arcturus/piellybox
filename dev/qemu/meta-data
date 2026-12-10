@@ -1,0 +1,3 @@
+# NoCloud metadata (key: value YAML). Kept minimal; instance-id is left to be
+# auto-generated each boot so user-data re-applies on every fresh overlay.
+local-hostname: piellybox-dev
