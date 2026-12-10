@@ -61,7 +61,7 @@ let pongAt=0;
 function connect(){
   conn.textContent='connecting…'; conn.className='';
   ws=new WebSocket(proto+'://'+host+'/ws-remote');
-  ws.onopen=()=>{ conn.textContent='● live'; conn.className='ok'; };
+  ws.onopen=()=>{ pongAt=Date.now(); conn.textContent='● live'; conn.className='ok'; };
   ws.onclose=()=>{ conn.textContent='reconnecting…'; conn.className='bad'; setTimeout(connect,1500); };
   ws.onerror=()=>ws.close();
   ws.onmessage=(e)=>{ try{ if(JSON.parse(e.data).type==='pong') pongAt=Date.now(); }catch(_){} };
@@ -73,7 +73,7 @@ connect();
 // 12s => force a reconnect instead of dropping all input.
 setInterval(()=>{
   if(ws&&ws.readyState===1) ws.send(JSON.stringify({type:'ping'}));
-  if(Date.now()-pongAt>12000 && ws){ try{ ws.close(); }catch(_){} }
+  if(ws&&ws.readyState===1 && Date.now()-pongAt>12000){ try{ ws.close(); }catch(_){} }
 },4000);
 
 // Coming back to the tab: force a clean reconnect (the frozen socket is gone).
@@ -106,13 +106,12 @@ pad.addEventListener('pointercancel',()=>{ lastX=lastY=null; });
 // wheel (desktop) / two-finger swipe fallback: map to page scroll
 pad.addEventListener('wheel',e=>{
   e.preventDefault();
-  const r=pad.getBoundingClientRect();
-  send({type:'wheel',x:(e.clientX-r.left),y:(e.clientY-r.top),dy:e.deltaY});
+  send({type:'wheel',dy:e.deltaY});   // scrolls at the TV cursor position
 },{passive:false});
 
 document.getElementById('lbtn').onclick=()=>send({type:'click',button:'left'});
 document.getElementById('rbtn').onclick=()=>send({type:'click',button:'right'});
-document.getElementById('sbtn').onclick=()=>send({type:'wheel',x:0,y:0,dy:360});
+document.getElementById('sbtn').onclick=()=>send({type:'wheel',dy:360});
 
 // ---- virtual keyboard ------------------------------------------------------
 // Types into whatever field has focus on the TV (e.g. Jellyfin login form).
@@ -122,6 +121,7 @@ const kb=document.getElementById('kb');
 let shiftOn=false;
 
 const KB_ROWS=[
+  '1234567890',
   'qwertyuiop',
   'asdfghjkl',
   'zxcvbnm'
@@ -150,7 +150,7 @@ function buildKb(){
   kb.innerHTML=''; shiftOn=false;
   KB_ROWS.forEach(r=>{
     const row=document.createElement('div'); row.className='krow';
-    for(const ch of r) addKey(row, ch.toUpperCase(), null, ()=>send(keyMsg(ch)));
+    for(const ch of r) addKey(row, ch, null, ()=>send(keyMsg(ch)));
     kb.appendChild(row);
   });
   const row2=document.createElement('div'); row2.className='krow';
@@ -160,7 +160,8 @@ function buildKb(){
   sh.addEventListener('pointerdown',e=>{ e.preventDefault();
     shiftOn=!shiftOn; sh.classList.toggle('on',shiftOn);
     kb.querySelectorAll('.krow .key').forEach(k=>{
-      if(/^[A-Z]$/.test(k.textContent)) k.textContent=shiftOn?k.textContent.toLowerCase():k.textContent.toUpperCase();
+      // labels show what a tap will type
+      if(/^[a-z]$/i.test(k.textContent)) k.textContent=shiftOn?k.textContent.toUpperCase():k.textContent.toLowerCase();
     });
   });
   row2.appendChild(sh);
@@ -169,8 +170,7 @@ function buildKb(){
   kb.appendChild(row2);
 
   const row3=document.createElement('div'); row3.className='krow';
-  '@!#?.'.split('').forEach(ch=>addKey(row3,ch,null,()=>send(keyMsg(ch))));
-  addKey(row3,'123',null,()=>{ /* v2: second layout */ });
+  '@.:/-_!#?'.split('').forEach(ch=>addKey(row3,ch,null,()=>send(keyMsg(ch))));
   const x=document.createElement('button');
   x.className='key wide'; x.textContent='✕ close';
   x.addEventListener('pointerdown',e=>{ e.preventDefault(); kb.classList.remove('open'); });

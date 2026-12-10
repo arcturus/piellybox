@@ -87,8 +87,9 @@ goBtn.addEventListener('click', async ()=>{
     const r=await fetch(BASE+'/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({ssid, password:passInp.value, remember:document.getElementById('remember').checked})});
     const j=await r.json();
-    if(j.ok){ st.className='status ok'; st.textContent='✅ Connected to '+ssid+'. PiellyBox is now reaching home — check the TV.'; }
-    else { st.className='status err'; st.textContent='Connection failed. Try again or check the password.'; goBtn.disabled=false; }
+    // the box drops this hotspot to join the network, so the outcome shows on the TV
+    if(j.ok){ st.className='status ok'; st.textContent='✅ Sent. PiellyBox is leaving this hotspot to join '+ssid+' — check the TV.'; }
+    else { st.className='status err'; st.textContent='PiellyBox did not accept that. Try again.'; goBtn.disabled=false; }
   }catch(e){ st.className='status err'; st.textContent='Request failed.'; goBtn.disabled=false; }
 });
 

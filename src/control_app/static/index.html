@@ -168,19 +168,24 @@ document.addEventListener('keydown', e=>{
   else if(k==='Escape'){ goHome(); }
 });
 function curList(){ return state && (state.state==='wifi_needed') ? nets.length : actCount(); }
+// the "status" screen (with the action buttons) is shown while ts_connecting
+function onStatus(){ return !!state && state.state==='ts_connecting' && !state.ap_on; }
 function move(d){
-  if(state && state.state==='wifi_needed'){ sel=(sel+d+nets.length)%nets.length; renderNets(); }
-  else if(state && state.state==='status'){ actSel=(actSel+d+3)%3; renderActs(); }
+  if(state && state.state==='wifi_needed'){
+    if(!nets.length) return;            // (x % 0) is NaN and would stick
+    sel=(sel+d+nets.length)%nets.length; renderNets();
+  }
+  else if(onStatus()){ actSel=(actSel+d+3)%3; renderActs(); }
 }
 function activate(){
   if(!state) return;
   if(state.ap_on) return;  // TV waits on the pairing screen; phone drives it
   if(state.state==='wifi_needed' && nets[sel]){
     wsSend({type:'connect', ssid:nets[sel].ssid});
-  } else if(state.state==='status'){ doAct(['repick','server','diag'][actSel]); }
+  } else if(onStatus()){ doAct(['repick','server','diag'][actSel]); }
   else if(state.state==='error'){ wsSend({type:'retry'}); }
 }
-function goHome(){ if(state && state.state!=='status') wsSend(state.ap_on?{type:'rescan'}:{type:'home'}); }
+function goHome(){ if(state) wsSend(state.ap_on?{type:'rescan'}:{type:'home'}); }
 
 function actCount(){ return 3; }
 function renderActs(){
@@ -195,7 +200,10 @@ async function doAct(a){
   if(a==='repick'){ wsSend({type:'rescan'}); }
   else if(a==='server'){
     const url=prompt('Jellyfin URL:', currentServer());
-    if(url) await fetch('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({jellyfin_url:url})});
+    if(url){
+      await fetch('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({jellyfin_url:url})});
+      await loadConfig();   // the READY handoff must use the new URL
+    }
   }
   else if(a==='diag'){ alert(diagText()); }
 }
@@ -255,15 +263,28 @@ async function showPairing(){
   try{
     const c=await (await fetch('/api/config')).json();
     $('#pair-ssid').textContent=c.ap_ssid||'PiellyBox-Setup';
-    const url='http://'+(c.ap_ip||'192.168.4.1')+'/pair';
+    const url=c.pair_url||('http://'+(c.ap_ip||'192.168.4.1')+':8080/pair');
     $('#pair-url').textContent=url;
     $('#pair-pass').textContent=c.ap_passphrase?('Hotspot password: '+c.ap_passphrase):'';
     $('#pair-qr').src='/api/qr?t='+Date.now();
   }catch(e){}
 }
 
+let _lastKey='';
 function onState(s){
+  // pointer position rides on its own {rptr} messages; keep it across states
+  if(state && s.px==null){ s.px=state.px; s.py=state.py; }
   state=s;
+  // poll ticks re-send the same screen with fresh dots: don't re-scan / reload
+  // the QR / reset the list selection unless the screen actually changed
+  const key=s.state+'|'+(s.ssid||'')+'|'+(s.ap_on?1:0);
+  const same=(key===_lastKey); _lastKey=key;
+  if(same){
+    renderBanner();
+    if(s.state==='ts_connecting'||s.state==='ready') renderStatus();
+    if(s.state==='error') $('#err-why').textContent=s.error_step?('Step: '+s.error_step):'Check WiFi and Tailscale.';
+    return;
+  }
   renderBanner();
   const conn=$('#connecting');
   if(s.state==='wifi_connecting'){
@@ -279,12 +300,15 @@ function onState(s){
   if(s.state==='splash'){ show('splash'); $('#splash-msg').textContent= s.ssid?('Connecting to '+s.ssid):'Scanning for known networks…'; }
   else if(s.state==='wifi_scan'){ show('splash'); $('#splash-msg').textContent='Looking for a network…'; }
   else if(s.state==='wifi_needed'){ show('wifi'); loadNets(); }
-  else if(s.state==='ts_connecting'){ show('status'); renderStatus(); }
+  else if(s.state==='ts_connecting'){ show('status'); renderStatus(); renderActs(); }
   else if(s.state==='ready'){
     show('ready'); renderStatus();
     // PIELLYBOX_DEMO_HOLD: stay on the handoff screen (demos/presentations)
     if(window.JB_DEMO_HOLD){ return; }
-    setTimeout(()=>{ if(state&&state.state==='ready') location.href=_server; }, 1200);
+    setTimeout(()=>{
+      const url=(state&&state.jellyfin_url)||_server;   // empty would just reload us in a loop
+      if(state&&state.state==='ready'&&url) location.href=url;
+    }, 1200);
   }
   else if(s.state==='error'){
     show('error');
@@ -297,6 +321,9 @@ async function loadNets(){
   try{ nets=await (await fetch('/api/scan')).json(); sel=Math.min(sel,Math.max(nets.length-1,0)); renderNets(); }
   catch(e){ nets=[]; renderNets(); }
 }
+
+// keep the picker fresh while the user is looking at it
+setInterval(()=>{ if(state && state.state==='wifi_needed' && !state.ap_on) loadNets(); }, 10000);
 
 function wsSend(o){ if(ws&&ws.readyState===1) ws.send(JSON.stringify(o)); }
 
@@ -313,7 +340,12 @@ setInterval(drawRptr, 100);
 
 function connect(){
   ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws');
-  ws.onmessage=e=>{ const m=JSON.parse(e.data); if(m.state) onState(m.state); };
+  ws.onmessage=e=>{
+    const m=JSON.parse(e.data);
+    if(m.rptr && state){ state.px=m.rptr[0]; state.py=m.rptr[1]; }
+    if(m.state) onState(m.state);
+  };
+  ws.onopen=()=>{ _lastKey=''; };
   ws.onclose=()=>setTimeout(connect,1500);
 }
 loadConfig(); connect(); show('splash');
