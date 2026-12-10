@@ -8,16 +8,10 @@
 # By downloading (no checkout needed):
 #     curl -fsSL https://raw.githubusercontent.com/arcturus/piellybox/main/scripts/install.sh \
 #       | sudo bash
-#   While the repo is private both downloads need a GitHub token with read
-#   access to it (see README, "Install by downloading"):
-#     curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github.raw" \
-#       "https://api.github.com/repos/arcturus/piellybox/contents/scripts/install.sh?ref=main" \
-#       | sudo PIELLYBOX_TOKEN="$TOKEN" bash
 #
 # Environment:
 #   PIELLYBOX_REPO      repo URL to download from when not run from a checkout
 #                       (default: https://github.com/arcturus/piellybox)
-#   PIELLYBOX_TOKEN     GitHub token, needed while that repo is private
 #   PIELLYBOX_REF       branch to download (default: main)
 #   PIELLYBOX_TARBALL   full URL of a source tarball (overrides REPO/REF)
 #   PIELLYBOX_CONFIG    path of a ready-made config.yaml to install
@@ -43,29 +37,17 @@ if [ -z "$SRC" ]; then
   REPO="${PIELLYBOX_REPO:-$DEFAULT_REPO}"
   REF="${PIELLYBOX_REF:-main}"
   TARBALL="${PIELLYBOX_TARBALL:-}"
-  TOKEN="${PIELLYBOX_TOKEN:-}"
-  CURL_AUTH=()
   if [ -z "$TARBALL" ]; then
     [ -n "$REPO" ] || die "not run from a checkout: set PIELLYBOX_REPO=<repo url> (or PIELLYBOX_TARBALL)"
     REPO="${REPO%/}"; REPO="${REPO%.git}"
-    if [ -n "$TOKEN" ]; then
-      # private repo: only the API serves tarballs to a token
-      case "$REPO" in
-        https://github.com/*/*) ;;
-        *) die "PIELLYBOX_TOKEN only works with a https://github.com/<owner>/<name> repo URL" ;;
-      esac
-      TARBALL="https://api.github.com/repos/${REPO#https://github.com/}/tarball/$REF"
-      CURL_AUTH=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
-    else
-      TARBALL="$REPO/archive/refs/heads/$REF.tar.gz"
-    fi
+    TARBALL="$REPO/archive/refs/heads/$REF.tar.gz"
   fi
   command -v curl >/dev/null || die "curl is required to download PiellyBox"
   SRC="$(mktemp -d /tmp/piellybox-src.XXXXXX)"
   trap 'rm -rf "$SRC"' EXIT
   log "Downloading $TARBALL"
-  curl -fsSL "${CURL_AUTH[@]}" "$TARBALL" | tar -xz -C "$SRC" --strip-components=1 \
-    || die "could not download/unpack $TARBALL (private repo? set PIELLYBOX_TOKEN to a GitHub token that can read it)"
+  curl -fsSL "$TARBALL" | tar -xz -C "$SRC" --strip-components=1 \
+    || die "could not download/unpack $TARBALL"
   [ -d "$SRC/src/control_app" ] || die "$TARBALL does not look like a PiellyBox source tree"
 fi
 log "Source: $SRC"

@@ -219,7 +219,7 @@ There is one install procedure, `scripts/install.sh`, for Raspberry Pi OS Lite
 (64-bit), reachable three ways: run from a checkout, piped from a download
 (it then fetches the source tarball named by `PIELLYBOX_REPO` /
 `PIELLYBOX_REF` / `PIELLYBOX_TARBALL`, by default
-`github.com/arcturus/piellybox`; `PIELLYBOX_TOKEN` while that repo is private), or
+`github.com/arcturus/piellybox`), or
 on the first boot of a flashable image. `scripts/build_image.sh` builds that
 image on a Linux box from the official Raspberry Pi OS Lite image: it copies
 the source to `/opt/piellybox-src`, writes the config (example + optional

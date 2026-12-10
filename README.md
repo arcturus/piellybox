@@ -56,24 +56,12 @@ curl -fsSL https://raw.githubusercontent.com/arcturus/piellybox/main/scripts/ins
   | sudo bash
 ```
 
-The repo is **private for now**, so the plain piped form only works once it is
-made public. Until then use a clone (with your GitHub credentials), or pass a
-GitHub token that can read the repo (a fine-grained token with read-only
-"Contents" access is enough):
-
-```bash
-TOKEN=<github token>
-curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github.raw" \
-  "https://api.github.com/repos/arcturus/piellybox/contents/scripts/install.sh?ref=main" \
-  | sudo PIELLYBOX_TOKEN="$TOKEN" bash
-```
-
-The token is only used for the download; it is not stored on the box.
+The piped form needs the repo to be public; while it is still private, install
+from a clone.
 
 | Variable | Meaning |
 |---|---|
 | `PIELLYBOX_REPO` | repo URL to download from when not run from a checkout (default `https://github.com/arcturus/piellybox`) |
-| `PIELLYBOX_TOKEN` | GitHub token used for the download; needed while the repo is private |
 | `PIELLYBOX_REF` | branch to download (default `main`) |
 | `PIELLYBOX_TARBALL` | full URL of a source tarball (overrides `PIELLYBOX_REPO`/`PIELLYBOX_REF`) |
 | `PIELLYBOX_CONFIG` | path of a ready-made `config.yaml` to install (only used when none exists yet) |
