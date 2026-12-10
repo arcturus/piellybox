@@ -88,7 +88,12 @@ class WifiManager:
         """Connect to an (optionally new) network. Returns success."""
         if not self.is_available():
             return False
-        # remove stale profile so credentials can change
+        # saved profile that still works? just bring it up — no profile rewrite
+        # (SD-card write) on every boot
+        p = self._run_priv("nmcli", "connection", "up", "id", ssid, timeout=60)
+        if p.returncode == 0:
+            return True
+        # (re)create the profile so new credentials replace stale ones
         self._run_priv("nmcli", "connection", "delete", "id", ssid)
         if password:
             p = self._run_priv(

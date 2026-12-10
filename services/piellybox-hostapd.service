@@ -1,18 +1,14 @@
 [Unit]
-Description=PiellyBox setup hotspot (hostapd on wlan0, pairing mode)
+Description=PiellyBox setup hotspot (hostapd, pairing mode)
 After=network.target
-# NOT enabled by default — started/stopped on demand by the control app.
+# NOT enabled — started/stopped on demand by the control app.
 
 [Service]
-# Take wlan0 away from NetworkManager (do NOT turn the radio off: hostapd needs
-# it), then bring up the pairing subnet and start hostapd.
-ExecStartPre=-/usr/bin/nmcli device set wlan0 managed no
-ExecStartPre=/bin/ip addr replace 192.168.4.1/24 dev wlan0
-ExecStart=/usr/sbin/hostapd /etc/piellybox/hostapd.conf
-# Hand wlan0 back to NetworkManager for client mode.
-ExecStopPost=-/bin/ip addr del 192.168.4.1/24 dev wlan0
-ExecStopPost=-/usr/bin/nmcli device set wlan0 managed yes
+Environment="PIELLYBOX_CONFIG_DIR=/etc/piellybox"
+# Render /run/piellybox/{hostapd,dnsmasq}.conf from config.yaml (the single
+# source of truth), take the interface from NetworkManager, assign the address.
+ExecStartPre=/opt/piellybox/venv/bin/python /opt/piellybox/src/control_app/apconf.py up
+ExecStart=/usr/sbin/hostapd /run/piellybox/hostapd.conf
+# Hand the interface back to NetworkManager for client mode.
+ExecStopPost=-/opt/piellybox/venv/bin/python /opt/piellybox/src/control_app/apconf.py down
 Restart=no
-
-[Install]
-WantedBy=multi-user.target

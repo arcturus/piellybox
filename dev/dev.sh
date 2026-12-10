@@ -3,6 +3,7 @@
 #   edit on host -> ./dev.sh deploy -> verify via VNC / phone UI / CDP.
 #
 # Subcommands:
+#   run             run the app on THIS machine with fake WiFi/Tailscale (no VM)
 #   image           fetch + verify the trixie base image (first step, one-time)
 #   provision       set up a fresh guest: Chrome, venv, autostart, dev config
 #   start|stop      boot / stop the QEMU guest (KVM handled automatically)
@@ -34,6 +35,10 @@ vm_up() { pgrep -f "qemu-system-x86_64.*piellybox" >/dev/null 2>&1; }
 
 cmd="${1:-status}"; shift || true
 case "$cmd" in
+run)
+  PY=python3; [ -x "$ROOT/.venv-dev/bin/python" ] && PY="$ROOT/.venv-dev/bin/python"
+  echo ">> http://127.0.0.1:8080/  (TV)   http://127.0.0.1:8080/remote  (phone)"
+  exec "$PY" "$ROOT/dev/run_dev.py" ;;
 image)
   bash "$Q/build-vm.sh" ;;
 provision)

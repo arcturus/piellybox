@@ -1,13 +1,12 @@
 [Unit]
-Description=PiellyBox setup hotspot DHCP (dnsmasq on wlan0)
+Description=PiellyBox setup hotspot DHCP (dnsmasq)
 After=piellybox-hostapd.service
-# NOT enabled by default — started/stopped on demand by the control app.
+Requires=piellybox-hostapd.service
+# NOT enabled — started/stopped on demand by the control app.
 
 [Service]
+# Config is rendered by piellybox-hostapd.service (apconf.py up).
 # -k: stay in the foreground, otherwise dnsmasq forks and systemd (Type=simple)
 # considers the service dead and reaps it.
-ExecStart=/usr/sbin/dnsmasq -k -C /etc/piellybox/dnsmasq.conf
+ExecStart=/usr/sbin/dnsmasq -k -C /run/piellybox/dnsmasq.conf
 Restart=no
-
-[Install]
-WantedBy=multi-user.target

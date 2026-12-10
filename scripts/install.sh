@@ -1,70 +1,120 @@
 #!/usr/bin/env bash
-# PiellyBox installer — run from a checkout on a Raspberry Pi OS (trixie, desktop) box.
-# Idempotent-ish; safe to re-run. Installs deps, drops files, wires systemd +
-# sudoers so the unprivileged `piellybox` user can do the privileged bits.
+# PiellyBox installer — for Raspberry Pi OS Lite (64-bit, bookworm or trixie).
+# The one place that knows how to turn a base OS into a PiellyBox; the flashable
+# image (scripts/build_image.sh) runs this same script on first boot.
+#
+# From a checkout:
+#     sudo ./scripts/install.sh
+# By downloading (no checkout needed):
+#     curl -fsSL <repo>/raw/main/scripts/install.sh \
+#       | sudo PIELLYBOX_REPO=https://github.com/<owner>/piellybox bash
+#
+# Environment:
+#   PIELLYBOX_REPO      repo URL to download from when not run from a checkout
+#   PIELLYBOX_REF       branch to download (default: main)
+#   PIELLYBOX_TARBALL   full URL of a source tarball (overrides REPO/REF)
+#   PIELLYBOX_CONFIG    path of a ready-made config.yaml to install
+#
+# Safe to re-run: refreshes code/units, keeps an existing config.yaml.
 set -euo pipefail
 
-SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEFAULT_REPO=""   # set to the public repo URL once there is one
 DEST=/opt/piellybox
 CONF=/etc/piellybox
-SVC_DIR="$SRC/services"
 
 log(){ printf '\033[1;33m[piellybox]\033[0m %s\n' "$*"; }
 die(){ printf '\033[1;31m[piellybox] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
-[ "$(id -u)" = 0 ] || die "run as root (sudo $0)"
+# ---- locate the source tree (checkout, or download it) ----------------------
+SELF="${BASH_SOURCE[0]:-}"
+SRC=""
+if [ -n "$SELF" ] && [ -f "$SELF" ]; then
+  cand="$(cd "$(dirname "$SELF")/.." && pwd)"
+  [ -d "$cand/src/control_app" ] && SRC="$cand"
+fi
+if [ -z "$SRC" ]; then
+  REPO="${PIELLYBOX_REPO:-$DEFAULT_REPO}"
+  REF="${PIELLYBOX_REF:-main}"
+  TARBALL="${PIELLYBOX_TARBALL:-}"
+  if [ -z "$TARBALL" ]; then
+    [ -n "$REPO" ] || die "not run from a checkout: set PIELLYBOX_REPO=<repo url> (or PIELLYBOX_TARBALL)"
+    TARBALL="${REPO%/}/archive/refs/heads/$REF.tar.gz"
+  fi
+  command -v curl >/dev/null || die "curl is required to download PiellyBox"
+  SRC="$(mktemp -d /tmp/piellybox-src.XXXXXX)"
+  trap 'rm -rf "$SRC"' EXIT
+  log "Downloading $TARBALL"
+  curl -fsSL "$TARBALL" | tar -xz -C "$SRC" --strip-components=1 \
+    || die "could not download/unpack $TARBALL"
+  [ -d "$SRC/src/control_app" ] || die "$TARBALL does not look like a PiellyBox source tree"
+fi
+log "Source: $SRC"
 
+[ "$(id -u)" = 0 ] || die "run as root (sudo)"
+
+# ---- packages ---------------------------------------------------------------
 log "Installing packages…"
 export DEBIAN_FRONTEND=noninteractive
-# Tailscale is not in Debian/RPi OS repos — add the official one (trixie).
-if ! grep -q 'pkgs.tailscale.com' /etc/apt/sources.list.d/tailscale.list 2>/dev/null; then
-  curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.gpg \
-    | gpg --dearmor -o /usr/share/keyrings/tailscale-archive-keyring.gpg
-  echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] \
-https://pkgs.tailscale.com/stable/debian trixie main" \
-    > /etc/apt/sources.list.d/tailscale.list
-fi
 apt-get update -qq
-# NOTE: the package is `chromium` (binary /usr/bin/chromium) on RPi OS —
-# there is no `chromium-browser` package.
-apt-get install -y -qq \
-  python3 python3-venv python3-pip \
-  chromium \
-  network-manager \
-  hostapd dnsmasq \
-  tailscale \
-  cec-utils xdotool \
-  curl
+apt-get install -y -qq --no-install-recommends ca-certificates curl
 
+# Tailscale is not in Debian/RPi OS repos — add the official one for this release.
+if ! grep -q 'pkgs.tailscale.com' /etc/apt/sources.list.d/tailscale.list 2>/dev/null; then
+  . /etc/os-release
+  CODENAME="${VERSION_CODENAME:-trixie}"
+  curl -fsSL "https://pkgs.tailscale.com/stable/debian/$CODENAME.noarmor.gpg" \
+    -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+  echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/debian $CODENAME main" \
+    > /etc/apt/sources.list.d/tailscale.list
+  apt-get update -qq
+fi
+
+# Display stack: bare Xorg + xinit, no desktop / display manager / window
+# manager. xserver-xorg-legacy provides the Xorg wrapper that lets the kiosk
+# service start the X server. dnsmasq-base = the binary without its own service.
+apt-get install -y -qq --no-install-recommends \
+  python3 python3-venv sudo \
+  network-manager rfkill iw \
+  hostapd dnsmasq-base \
+  tailscale \
+  xserver-xorg xserver-xorg-legacy xinit x11-xserver-utils \
+  chromium fonts-dejavu-core fonts-noto-color-emoji \
+  cec-utils xdotool
+
+# ---- service user -----------------------------------------------------------
 log "Creating service user…"
 id -u piellybox &>/dev/null || useradd --system --home "$DEST" --shell /usr/sbin/nologin piellybox
-# /dev/cec0 (cec-client) and the GPU nodes Chromium uses are group-restricted
-for g in video render audio; do
+# video/render: GPU + /dev/cec0; input/tty: X input devices and the kiosk VT
+for g in video render audio input tty; do
   if getent group "$g" >/dev/null; then usermod -aG "$g" piellybox; fi
 done
 
+# ---- files ------------------------------------------------------------------
 log "Copying files to $DEST…"
-[ -d "$SRC/src/control_app" ] || die "run this from a checkout of the repo (no $SRC/src/control_app)"
 mkdir -p "$DEST/src/control_app" "$DEST/scripts" "$DEST/services" "$CONF"
 # trailing /. copies *contents*, so a re-run refreshes in place instead of nesting
 cp -r "$SRC/src/control_app/." "$DEST/src/control_app/"
 cp -r "$SRC/scripts/."         "$DEST/scripts/"
-cp "$SVC_DIR"/*.service        "$DEST/services/"
-chmod +x "$DEST/scripts/piellybox-config" "$DEST/scripts/watchdog.sh"
+cp "$SRC/services/"*.service   "$DEST/services/"
+chmod +x "$DEST/scripts/"*
+ln -sf "$DEST/scripts/piellybox-config" /usr/local/bin/piellybox-config
 
 log "Deploying config (kept if it already exists)…"
-if [ ! -f "$CONF/config.yaml" ]; then
-  cp "$SRC/config/config.example.yaml" "$CONF/config.yaml"
-  log "  created $CONF/config.yaml — EDIT IT: jellyfin_url + tailscale auth_key"
-else
+if [ -f "$CONF/config.yaml" ]; then
   log "  $CONF/config.yaml already present, left untouched"
+elif [ -n "${PIELLYBOX_CONFIG:-}" ]; then
+  cp "$PIELLYBOX_CONFIG" "$CONF/config.yaml"
+  log "  installed $PIELLYBOX_CONFIG as $CONF/config.yaml"
+else
+  cp "$SRC/config/config.example.yaml" "$CONF/config.yaml"
+  log "  created $CONF/config.yaml — EDIT IT: jellyfin_url, tailscale auth_key, wifi_country"
 fi
-cp "$SRC/config/hostapd.conf" "$CONF/hostapd.conf"
-cp "$SRC/config/dnsmasq.conf" "$CONF/dnsmasq.conf"
-chmod 600 "$CONF/config.yaml"
+# hostapd/dnsmasq config is generated from config.yaml now; drop old static copies
+rm -f "$CONF/hostapd.conf" "$CONF/dnsmasq.conf"
 # the control app runs as `piellybox` and both reads and rewrites the config
 chown -R piellybox:piellybox "$CONF"
 chmod 700 "$CONF"
+chmod 600 "$CONF/config.yaml"
 
 log "Python venv + deps…"
 python3 -m venv "$DEST/venv"
@@ -73,22 +123,49 @@ python3 -m venv "$DEST/venv"
 # $DEST is the service user's home (Chromium profile lives there)
 chown -R piellybox:piellybox "$DEST"
 
-log "AP address for pairing hotspot is baked into piellybox-hostapd.service."
+# fail now, not when the hotspot is first needed, if the config is unusable
+PIELLYBOX_CONFIG_DIR="$CONF" "$DEST/venv/bin/python" "$DEST/src/control_app/apconf.py" print >/dev/null \
+  || die "$CONF/config.yaml: invalid setup_ap / wifi_country settings (see message above)"
 
-log "Sudoers for piellybox (privileged ops without full root)…"
-cat > /etc/sudoers.d/piellybox <<'EOF'
+# ---- privileges -------------------------------------------------------------
+log "Sudoers for piellybox (only the commands the app runs)…"
+SUDOERS_TMP="$(mktemp)"
+cat > "$SUDOERS_TMP" <<'EOF'
 piellybox ALL=(root) NOPASSWD: \
-  /usr/bin/nmcli, \
-  /usr/sbin/hostapd /etc/piellybox/hostapd.conf, \
-  /usr/sbin/dnsmasq -C /etc/piellybox/dnsmasq.conf, \
   /usr/bin/systemctl start piellybox-hostapd.service, \
   /usr/bin/systemctl stop piellybox-hostapd.service, \
   /usr/bin/systemctl start piellybox-dnsmasq.service, \
   /usr/bin/systemctl stop piellybox-dnsmasq.service, \
-  /usr/bin/tailscale, \
-  /usr/bin/xdotool
+  /usr/bin/nmcli radio wifi on, \
+  /usr/bin/nmcli connection up id *, \
+  /usr/bin/nmcli connection delete id *, \
+  /usr/bin/nmcli device wifi connect *, \
+  /usr/bin/tailscale up *, \
+  /usr/bin/tailscale down
 EOF
-chmod 440 /etc/sudoers.d/piellybox
+visudo -cf "$SUDOERS_TMP" >/dev/null || die "generated sudoers file is invalid"
+install -m 440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/piellybox
+rm -f "$SUDOERS_TMP"
+
+log "Allowing the kiosk service to start the X server…"
+cat > /etc/X11/Xwrapper.config <<'EOF'
+# PiellyBox: Xorg is started by piellybox-kiosk.service (xinit), not from a
+# console login.
+allowed_users=anybody
+needs_root_rights=yes
+EOF
+
+# ---- hardware ---------------------------------------------------------------
+COUNTRY="$(PIELLYBOX_CONFIG_DIR="$CONF" "$DEST/venv/bin/python" "$DEST/src/control_app/apconf.py" get wifi_country || true)"
+if [ -n "$COUNTRY" ]; then
+  log "WiFi regulatory domain: $COUNTRY"
+  if command -v raspi-config >/dev/null; then
+    raspi-config nonint do_wifi_country "$COUNTRY" || true   # also lifts the rfkill block
+  else
+    iw reg set "$COUNTRY" 2>/dev/null || true
+  fi
+fi
+rfkill unblock wifi 2>/dev/null || true
 
 log "Enabling HDMI-CEC…"
 CFG_BOOT="/boot/firmware/config.txt"
@@ -99,24 +176,26 @@ else
   log "  (no config.txt found; enable CEC per hw/cec.md)"
 fi
 
+# ---- services ---------------------------------------------------------------
 log "Installing systemd units…"
 cp "$DEST/services/"piellybox-*.service /etc/systemd/system/
 systemctl daemon-reload
-# The distro hostapd/dnsmasq units would grab wlan0 / port 53 at boot; ours
-# (piellybox-hostapd / piellybox-dnsmasq) are started on demand by the app.
-systemctl disable --now hostapd.service dnsmasq.service 2>/dev/null || true
+# The distro hostapd unit would grab the radio at boot; ours is on-demand.
+systemctl disable --now hostapd.service 2>/dev/null || true
 systemctl unmask hostapd.service 2>/dev/null || true
+systemctl enable tailscaled.service
+systemctl --no-block start tailscaled.service
 for u in piellybox-control piellybox-kiosk piellybox-watchdog; do
   systemctl enable "$u".service
-  systemctl restart "$u".service
+  # --no-block: also runs inside the first-boot oneshot of the flashable image
+  systemctl --no-block restart "$u".service
 done
 
 log "Done. Next steps:"
-echo "  1) Set hosts (rarely change):"
-echo "       sudo $DEST/scripts/piellybox-config set jellyfin_url http://<jellyfin-node>:8096"
-echo "       sudo $DEST/scripts/piellybox-config set home_node <tailscale-hostname>"
-echo "     (or edit $CONF/config.yaml directly)"
-echo "  2) Also in config: tailscale auth_key"
-echo "  3) Reboot:  sudo reboot"
-echo "  4) On the TV: pick a network, pair your phone if it needs a password."
-log "Verify later:  systemctl status piellybox-control piellybox-kiosk tailscaled"
+echo "  1) Point it at your server (or edit $CONF/config.yaml):"
+echo "       sudo piellybox-config set jellyfin_url http://<jellyfin-node>:8096"
+echo "       sudo piellybox-config set home_node <tailscale-hostname>"
+echo "       sudo piellybox-config set ts_auth_key <tskey-auth-…>"
+echo "       sudo piellybox-config set wifi_country <XX>"
+echo "  2) On the TV: pick a network; pair your phone if it needs a password."
+log "Verify:  systemctl status piellybox-control piellybox-kiosk tailscaled"

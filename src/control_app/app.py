@@ -63,8 +63,11 @@ def _jellyfin_reachable(url: str) -> bool:
 def observe() -> Observation:
     """Read the world for the state machine. Runs in an executor thread."""
     active = wifi.active_ssid()
+    # While connected (i.e. during playback) nothing needs a fresh scan, and
+    # scanning takes the single radio off-channel every few seconds.
+    aps = wifi.last_scan if (active and wifi.last_scan) else wifi.scan()
     known_in_range = [
-        a.ssid for a in wifi.scan()
+        a.ssid for a in aps
         if a.ssid in cfg.known_networks and a.ssid not in _failed
     ]
     if os.environ.get("PIELLYBOX_NO_AUTOCONNECT"):

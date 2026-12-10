@@ -1,0 +1,14 @@
+[Unit]
+Description=PiellyBox first-boot install (packages, venv, services)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/opt/piellybox/.installed
+
+[Service]
+Type=oneshot
+TimeoutStartSec=0
+ExecStart=/opt/piellybox-src/firstboot.sh
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

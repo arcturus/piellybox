@@ -1,26 +1,34 @@
-# PiellyBox config — copied to /etc/piellybox/config.yaml by install.sh
-# (chmod 600). Edit it before first boot, or use scripts/piellybox-config.
+# PiellyBox config — the single source of truth for the box.
+# Installed as /etc/piellybox/config.yaml (owner piellybox, mode 600).
+# Edit it before first boot, or use `sudo piellybox-config set <key> <value>`.
 
 device_name: piellybox
 
 # Where your home Jellyfin lives on the tailnet (MagicDNS). Change me!
 jellyfin_url: http://jellyfin.home.ts.net:8096
 
+# WiFi regulatory domain (2-letter country code) for client mode and for the
+# setup hotspot. Change me to where the box is used!
+wifi_country: US
+
 tailscale:
   # One-time auth key from https://login.tailscale.com/admin/settings/keys
-  # Single-use: it is cleared automatically after a successful first connect.
+  # Used automatically on first connect, then cleared from this file.
   auth_key: ""
   hostname: piellybox
-  # MagicDNS name of the node that runs Jellyfin (what we look for in
-  # `tailscale status`). The TV shows a direct-URL banner if this won't resolve.
+  # Tailscale host name of the node that runs Jellyfin (what we look for in
+  # `tailscale status`).
   home_node: jellyfin
 
+# Pairing hotspot. These values are what the TV shows AND what the hotspot
+# uses: hostapd/dnsmasq config is generated from them each time it starts.
 setup_ap:
   ssid: PiellyBox-Setup
-  ip: 192.168.4.1
-  # Shown on the TV pairing screen. Must match wpa_passphrase in
-  # /etc/piellybox/hostapd.conf (the hotspot itself is configured there).
+  # 8-63 characters; leave empty ("") for an open hotspot.
   passphrase: piellyboxsetup
+  ip: 192.168.4.1        # the box's address on the hotspot (a /24 is assumed)
+  interface: wlan0
+  channel: 6             # 2.4 GHz channel, 1-13
 
 # Populated automatically as you pair networks (SSID -> password + last_used).
 known_networks: {}

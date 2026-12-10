@@ -509,3 +509,105 @@ def test_xdotool_wheel_repeats_the_right_button(monkeypatch):
 def test_cdp_keys_are_specials():
     from pointer import CDP_KEYS
     assert {"Backspace", "Enter", "Tab"} <= CDP_KEYS
+
+
+# ---------------------------------------------------------------------------
+# setup hotspot config: rendered from config.yaml (single source of truth)
+# ---------------------------------------------------------------------------
+def test_apconf_renders_hostapd_and_dnsmasq_from_config():
+    import apconf
+    from config import Config
+    c = Config(setup_ap_ssid="Box Setup", setup_ap_passphrase="longenough",
+               setup_ap_ip="10.9.8.1", setup_ap_interface="wlan1",
+               setup_ap_channel=11, wifi_country="es")
+    h = apconf.render_hostapd(c).splitlines()
+    assert "interface=wlan1" in h and "ssid=Box Setup" in h and "channel=11" in h
+    assert "country_code=ES" in h
+    assert "wpa=2" in h and "wpa_passphrase=longenough" in h
+    d = apconf.render_dnsmasq(c).splitlines()
+    assert "interface=wlan1" in d
+    assert "dhcp-range=10.9.8.50,10.9.8.150,255.255.255.0,12h" in d
+    assert "dhcp-option=3,10.9.8.1" in d
+
+def test_apconf_open_hotspot_and_validation():
+    import pytest
+    import apconf
+    from config import Config
+    open_ap = apconf.render_hostapd(Config(setup_ap_passphrase=""))
+    assert "wpa" not in open_ap
+    for bad in (dict(setup_ap_passphrase="short"),
+                dict(setup_ap_ssid="x\nwpa=0"),          # no config injection
+                dict(setup_ap_ssid="s" * 33),
+                dict(setup_ap_ip="not-an-ip"),
+                dict(setup_ap_interface="wlan0; rm"),
+                dict(setup_ap_channel=36),
+                dict(wifi_country="USA")):
+        with pytest.raises(ValueError):
+            apconf.render_hostapd(Config(**bad))
+
+def test_apconf_up_writes_private_files(tmp_path, monkeypatch):
+    import os, stat
+    import apconf
+    from config import Config
+    monkeypatch.setattr(apconf, "RUN_DIR", tmp_path / "run")
+    calls = []
+    monkeypatch.setattr(apconf, "_sh", lambda *c: calls.append(c) or 0)
+    assert apconf.up(Config()) == 0
+    assert stat.S_IMODE(os.stat(tmp_path / "run" / "hostapd.conf").st_mode) == 0o600
+    assert (tmp_path / "run" / "dnsmasq.conf").exists()
+    assert ("ip", "addr", "replace", "192.168.4.1/24", "dev", "wlan0") in calls
+    assert ("nmcli", "device", "set", "wlan0", "managed", "no") in calls
+
+def test_example_config_is_valid_and_matches_defaults(tmp_path, monkeypatch):
+    # the shipped example must load, render, and agree with the code defaults
+    import shutil
+    import apconf
+    import config as C
+    root = Path(__file__).resolve().parents[1]
+    shutil.copy(root / "config" / "config.example.yaml", tmp_path / "config.yaml")
+    monkeypatch.setattr(C, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(C, "CONFIG_PATH", tmp_path / "config.yaml")
+    c = C.Config.load()
+    assert c == C.Config()
+    apconf.render_hostapd(c); apconf.render_dnsmasq(c)
+
+def test_config_roundtrips_hotspot_and_country(tmp_path, monkeypatch):
+    import config as C
+    monkeypatch.setattr(C, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(C, "CONFIG_PATH", tmp_path / "config.yaml")
+    c = C.Config(setup_ap_interface="wlan1", setup_ap_channel=3, wifi_country="DE",
+                 setup_ap_passphrase="")
+    c.save()
+    assert C.Config.load() == c
+
+def test_image_preseed_writes_loadable_config(tmp_path, monkeypatch):
+    import importlib.util
+    import config as C
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("preseed", root / "scripts" / "lib" / "preseed.py")
+    preseed = importlib.util.module_from_spec(spec); spec.loader.exec_module(preseed)
+    for k, v in dict(JELLYFIN_URL="http://media:8096/", HOME_NODE="media",
+                     TS_AUTHKEY="tskey-abc", WIFI_COUNTRY="es",
+                     WIFI_SSID='My "Net": 5G', WIFI_PASSWORD="p@ss: #1").items():
+        monkeypatch.setenv(k, v)
+    out = preseed.render_config((root / "config" / "config.example.yaml").read_text())
+    (tmp_path / "config.yaml").write_text(out)
+    monkeypatch.setattr(C, "CONFIG_PATH", tmp_path / "config.yaml")
+    c = C.Config.load()
+    assert (c.jellyfin_url, c.home_node, c.ts_auth_key, c.wifi_country) == \
+        ("http://media:8096", "media", "tskey-abc", "ES")
+    assert c.known_networks['My "Net": 5G'].password == "p@ss: #1"
+    assert 'psk=p@ss: #1' in preseed.render_nm_keyfile()
+
+def test_wifi_connect_reuses_saved_profile(monkeypatch):
+    import subprocess
+    from wifi import WifiManager
+    w = WifiManager()
+    monkeypatch.setattr(w, "is_available", lambda: True)
+    calls = []
+    def priv(*cmd, timeout=30):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(w, "_run_priv", priv)
+    assert w.connect("Home", "pw") is True
+    assert calls == [("nmcli", "connection", "up", "id", "Home")]  # no delete/recreate

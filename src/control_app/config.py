@@ -3,6 +3,7 @@
 Modules:
   config.py        load/save /etc/piellybox/config.yaml (or dev path)
   wifi.py          WifiManager over nmcli + hostapd AP mode
+  apconf.py        renders hostapd/dnsmasq config for the setup hotspot
   tailscale.py     TailscaleManager over the tailscale CLI
   state.py         StateMachine + background poller
   input_bridge.py  InputBackend protocol, CEC mapping, WebRemote stub seam
@@ -41,8 +42,12 @@ class Config:
     ts_hostname: str = "piellybox"
     setup_ap_ssid: str = "PiellyBox-Setup"
     setup_ap_ip: str = "192.168.4.1"
-    # shown on the TV; must match wpa_passphrase in /etc/piellybox/hostapd.conf
-    setup_ap_passphrase: str = "piellyboxsetup"
+    # setup_ap.* is the single source of truth for the pairing hotspot: the TV
+    # shows these values and apconf.py renders hostapd/dnsmasq from them.
+    setup_ap_passphrase: str = "piellyboxsetup"  # empty = open hotspot
+    setup_ap_interface: str = "wlan0"
+    setup_ap_channel: int = 6
+    wifi_country: str = "US"  # regulatory domain (client + hotspot)
     known_networks: dict[str, KnownNetwork] = field(default_factory=dict)
 
     @classmethod
@@ -84,7 +89,10 @@ class Config:
             ts_hostname=ts.get("hostname", "piellybox"),
             setup_ap_ssid=ap.get("ssid", "PiellyBox-Setup"),
             setup_ap_ip=ap.get("ip", "192.168.4.1"),
-            setup_ap_passphrase=ap.get("passphrase", cls().setup_ap_passphrase),
+            setup_ap_passphrase=str(ap.get("passphrase", cls().setup_ap_passphrase) or ""),
+            setup_ap_interface=str(ap.get("interface") or "wlan0"),
+            setup_ap_channel=int(ap.get("channel") or 6),
+            wifi_country=str(raw.get("wifi_country") or "").upper(),
             known_networks=nets,
         )
 
@@ -95,6 +103,7 @@ class Config:
         payload = {
             "device_name": self.device_name,
             "jellyfin_url": self.jellyfin_url,
+            "wifi_country": self.wifi_country,
             "tailscale": {
                 "auth_key": self.ts_auth_key,
                 "hostname": self.ts_hostname,
@@ -104,6 +113,8 @@ class Config:
                 "ssid": self.setup_ap_ssid,
                 "ip": self.setup_ap_ip,
                 "passphrase": self.setup_ap_passphrase,
+                "interface": self.setup_ap_interface,
+                "channel": self.setup_ap_channel,
             },
             "known_networks": {
                 k: {"password": v.password, "last_used": v.last_used}
