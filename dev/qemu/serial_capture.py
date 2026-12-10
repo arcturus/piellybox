@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Capture VM serial console for N seconds into a log file, then grep key lines."""
-import socket, time, sys, re
+import os, socket, time, sys
 
 DUR = int(sys.argv[1]) if len(sys.argv) > 1 else 90
 OUT = sys.argv[2] if len(sys.argv) > 2 else "/tmp/serial-capture.log"
-SOCK = "/home/arcturus/playground/piellybox/dev/qemu/serial.sock"
+SOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "serial.sock")
 
 # wait for the socket to appear (QEMU may still be starting)
 s = None

@@ -66,6 +66,7 @@ sync)
   vm_up || { echo "VM is down — ./dev.sh start first"; exit 1; }
   echo ">> pushing source to guest ~/jellybox-deploy/piellybox"
   tar czf - --exclude='./dev/qemu' --exclude='./.venv-dev' --exclude='./shots-guest' \
+      --exclude='./dist' --exclude='./.git' \
       --exclude='.pytest_cache' --exclude='__pycache__' \
       -C "$ROOT" . | "${SSH[@]}" 'mkdir -p ~/jellybox-deploy && cd ~/jellybox-deploy/piellybox 2>/dev/null || { mkdir -p ~/jellybox-deploy/piellybox; cd ~/jellybox-deploy/piellybox; } && tar xzf -'
   echo ">> synced" ;;
@@ -80,7 +81,9 @@ deploy)
   echo "!! app did not come up — ./dev.sh logs"; exit 1 ;;
 test)
   echo ">> host tests"
-  (cd "$ROOT" && python3 -m pytest tests/ -q)
+  PY=python3; [ -x "$ROOT/.venv-dev/bin/python" ] && PY="$ROOT/.venv-dev/bin/python"
+  "$PY" -c "import pytest" 2>/dev/null || { echo "pytest missing: $PY -m pip install pytest"; exit 1; }
+  (cd "$ROOT" && "$PY" -m pytest tests/ -q)
   vm_up || { echo "(VM down — skipping guest tests)"; exit 0; }
   echo ">> guest tests"
   run_guest 'cd ~/jellybox-deploy/piellybox && .venv/bin/python -m pytest tests/ -q' ;;

@@ -45,7 +45,7 @@ export DEBIAN_FRONTEND=noninteractive
 if command -v tailscale >/dev/null; then
   tailscale version | head -1
 else
-  curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.gpg \
+  curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg \
     | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
   echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/debian trixie main" \
     | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null

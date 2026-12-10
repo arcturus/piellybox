@@ -5,9 +5,9 @@
    shot OUT.png-> screendump to PNG (definitive ground truth of the screen)
    cmd "..."   -> run an HMP command via human-monitor-command
 """
-import socket, json, sys
+import os, socket, json, sys
 
-SOCK = "/home/arcturus/playground/piellybox/dev/qemu/qmp.sock"
+SOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qmp.sock")
 
 
 class QMP:
