@@ -1,12 +1,14 @@
 # Developing PiellyBox with the dev VM
 
-Everything that runs on software (control app, SPA, state machine, phone remote,
-CEC pipeline, Tailscale) runs **for real** in an x86_64 QEMU guest. The only
-things you cannot test there are the physical bits: HDMI-CEC hardware, video
-decode, and the specific Pi WiFi chip's AP-mode quirks (see `dev/README.md`).
+The control app, SPA, state machine, phone remote and kiosk Chrome run **for
+real** in an x86_64 QEMU guest; WiFi and Tailscale are faked by default
+(`dev/run_dev.py` shims) and CEC is simulated. What you cannot test there: the
+physical bits (HDMI-CEC hardware, video decode, the Pi WiFi chip's AP-mode
+quirks — see `dev/README.md`) and the Pi install itself — the VM does not run
+`scripts/install.sh` or the production `piellybox-*` units.
 
-The VM is your integration target for every change. Treat "it works in the VM"
-as the definition of done for software work.
+The VM is your integration target for control-app and UI changes. "It works in
+the VM" covers that software; it does not prove the install on a Pi.
 
 ## The loop (what you'll do 50×)
 
@@ -31,17 +33,18 @@ changes after a plain `bash dev/dev.sh sync`. Python changes need `deploy`.
 
 The guest runs **Debian 13 "trixie"**, not Ubuntu. Reason: Raspberry Pi OS 13
 is a port of Debian trixie — same apt repos, same package versions, same Python
-3.13. So `apt` behavior, service names, and even the tailscale `.deb` in the
-guest match what the Pi will run. The only thing the VM can't test is the ARM
-kernel/firmware layer (CEC hardware, video decode).
+3.13. So `apt` behavior and package names in the guest are close to what the Pi
+will run (tailscale comes from the same Tailscale trixie repo). What the VM
+can't test: the ARM kernel/firmware layer (CEC hardware, video decode) and the
+installer / production units.
 
 Building a fresh guest is scripted — this is the first step of any new
 environment:
 
 ```bash
 bash dev/dev.sh image        # 1. fetch + SHA512-verify stock trixie, then BAKE the golden base
-bash dev/dev.sh start        # 2. boot (cloud-init: user, SSH key, X11+openbox, NM) — fully automatic
-bash dev/dev.sh provision    # 3. Chrome-for-testing, venv (pinned deps), autostart svc, dev config
+bash dev/dev.sh start        # 2. boot (cloud-init: user, SSH key, X11+openbox, NM) — QEMU stays in the foreground
+bash dev/dev.sh provision    # 3. (other terminal) Chrome-for-testing, tailscale, venv (pinned deps), autostart svc, dev config
 bash dev/dev.sh tunnel       # 4. phone UI on http://127.0.0.1:18080
 bash dev/dev.sh status       # 5. everything green? done.
 ```
@@ -54,8 +57,9 @@ first-boot wizard (timezone → root password): hostname stays `localhost`, no
 (`dev/qemu/trixie-golden.qcow2`) from stock: install `cloud-init` +
 `openssh-server`, mask the first-boot wizard, clean instance state → every
 fresh overlay boot is then fully automatic (hostname, user, SSH key, packages,
-X11+openbox — all driven by the seed). The golden base also carries an 8 GB
-root (pre-grown), so the old chronic disk-full problem is gone.
+X11+openbox — all driven by the seed). `start.sh` expects the golden base to
+carry an 8 GB pre-grown root and creates the guest overlay on top of it without
+resizing; note that `build-vm.sh` itself does not grow the stock image.
 
 The stock image stays at `dev/qemu/debian-13-nocloud-amd64.qcow2`; re-running
 `image` reuses the golden base if present. To rebuild from scratch: `stop`,
@@ -74,28 +78,29 @@ delete `dev/qemu/trixie-golden.qcow2`, re-run `image`. To reset a *guest* only:
 | Command | What it does |
 |---|---|
 | `bash dev/dev.sh image` | Fetch + verify stock trixie, bake golden base (cloud-init+ssh) — one-time |
-| `bash dev/dev.sh provision` | Fresh-guest setup: Chrome, venv, autostart, config |
+| `bash dev/dev.sh provision` | Fresh-guest setup: Chrome, tailscale, venv, autostart, config |
 | `bash dev/dev.sh status` | One screen: VM / app state / Chrome / tunnel / guest disk |
-| `bash dev/dev.sh start` / `stop` | Boot / stop QEMU (KVM handled via `sg kvm`) |
+| `bash dev/dev.sh start` / `stop` | Boot (QEMU runs in the foreground) / stop QEMU (KVM handled via `sg kvm`) |
 | `bash dev/dev.sh deploy` | **sync + restart service + wait until app answers** |
 | `bash dev/dev.sh sync` | Push host source → guest `~/jellybox-deploy/piellybox` only |
-| `bash dev/dev.sh test` | pytest on host AND guest (both must pass before you push) |
+| `bash dev/dev.sh test` | pytest on host (uses `.venv-dev` when present), then guest — guest run is skipped if the VM is down |
 | `bash dev/dev.sh tunnel [off]` | Manage host `:18080` → guest `:8080` (phone UI) |
 | `bash dev/dev.sh logs [-n N]` | Tail the control-app log in the guest |
 | `bash dev/dev.sh shot out.png` | Screenshot the TV screen (scrot in guest, pulled to host) |
-| `bash dev/dev.sh clean` | Free guest disk — **the VM is 4.8 GB and fills up** |
+| `bash dev/dev.sh clean` | Free guest disk (journal, apt/pip caches) — **the 8 GB guest disk fills up** |
 | `bash dev/dev.sh shell` | SSH shell into the guest |
 
 ## First boot of a fresh session
 
 ```bash
 cd ~/playground/piellybox
-bash dev/dev.sh start       # if VM is down (background; ~30 s to boot)
-bash dev/dev.sh tunnel      # phone UI on http://127.0.0.1:18080
+bash dev/dev.sh start       # if VM is down (QEMU runs in the foreground — keep this terminal)
+bash dev/dev.sh tunnel      # other terminal: phone UI on http://127.0.0.1:18080
 bash dev/dev.sh status      # expect: app state ready, chrome up, tunnel up
 ```
 
-The guest's systemd service `piellybox-dev-gui.service` starts the control app
+The guest's systemd service `piellybox-dev-gui.service` (installed by
+`provision`) starts the control app (`dev/run_dev.py`, fake WiFi/Tailscale)
 **and** kiosk Chrome automatically at boot — you never launch them by hand.
 The tunnel is a host-side process; it dies when your session ends, hence the
 explicit `tunnel` step.
@@ -121,7 +126,7 @@ The app is headless to you — the proof is what renders. Three techniques:
    read an input's value to prove typing landed:
    ```bash
    ssh -i dev/qemu/id_ed25519 -p 2222 ubuntu@localhost \
-     'cd ~/jellybox-deploy/piellybox && .venv/bin/python /tmp/jb-cdp-probe3.py'
+     'cd ~/jellybox-deploy/piellybox && .venv/bin/python /tmp/<your-probe>.py'
    ```
    (probe scripts in guest `/tmp/` are throwaway; keep reusable ones on the host.)
 3. **Drive it like a phone**: open the remote page in your browser and use it,
@@ -138,18 +143,20 @@ The app is headless to you — the proof is what renders. Three techniques:
 ## Tests
 
 ```bash
-bash dev/dev.sh test     # host + guest, both must be green
+.venv-dev/bin/pip install pytest             # once; pytest must be in the venv
+.venv-dev/bin/python -m pytest tests -q   # from the repo root — 52 tests
+bash dev/dev.sh test                         # host (+ guest when the VM is up)
 ```
 
 Unit tests (`tests/test_core.py`) mock nmcli/tailscale/cec — they run anywhere.
 The VM adds the *integration* layer: real Chrome via CDP, real X11 via xdotool,
-real systemd service. If a change touches `pointer.py`, `app.py` WS handlers, or
+a systemd service (the dev one, not the production units). If a change touches `pointer.py`, `app.py` WS handlers, or
 anything in `static/`, prove it in the VM with technique 1–3 above, not just
 unit tests.
 
 ## Gotchas (learned the hard way)
 
-- **Guest disk**: 8 GB overlay, but Chrome + caches still eat it. When
+- **Guest disk**: 8 GB (overlay on the golden base), but Chrome + caches still eat it. When
   `status` shows >95%, run `bash dev/dev.sh clean`. Symptoms of a full disk:
   pytest dies with `FileNotFoundError: No usable temporary directory`, app
   dies silently (can't write logs).
@@ -170,11 +177,13 @@ unit tests.
 
 ## When the Pi is involved
 
-Software parity is the goal, but these stay Pi-only: real HDMI-CEC remote codes
-(`cec-client -s`, extend `CEC_KEY_MAP` in `input_bridge.py`), Jellyfin playback
-performance on 2 GB RAM, and client↔AP switching on the Pi's WiFi chip. The
-simulated CEC pipeline (`dev/fake-cec.py`) exercises the exact parse→inject path
-on the host — use it for bridge changes.
+Software parity is the goal, but these stay Pi-only: `scripts/install.sh` and
+the production systemd units, real HDMI-CEC remote keys (watch `cec-client -d 8`,
+extend `CEC_NAME_MAP` in `input_bridge.py` — not yet verified on hardware),
+Jellyfin playback performance, and client↔AP switching on the Pi's WiFi chip.
+The simulated CEC pipeline (`dev/fake-cec.py`) runs the real pump and inject
+path, but emits the legacy `0x46`-style lines; the real `key pressed: up (1)`
+format is covered by unit tests only.
 
 ## Files map (where things live)
 
@@ -186,7 +195,7 @@ host:  ~/playground/piellybox/            ← you edit here
         src/control_app/static/*.html     TV SPA, phone pair page, phone remote UI
         dev/dev.sh                        ← this toolbox
         dev/qemu/start.sh                 VM launcher (VNC 5900, SSH 2222)
-        dev/run_dev.py                    host-side app launcher (with shims)
+        dev/run_dev.py                    dev app launcher (fake WiFi/Tailscale shims; also what the guest runs)
 
 guest: ~/jellybox-deploy/piellybox/       ← deploy target (source + .venv)
         ~/jb-start-all.sh                 autostart script (systemd service)

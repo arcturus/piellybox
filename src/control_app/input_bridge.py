@@ -83,17 +83,12 @@ class InputBackend(Protocol):
 
 
 class CECBackend:
-    """Listens to cecctl output and maps CEC key codes to KeyEvents.
+    """Runs `cec-client -d 8` and maps its key lines to KeyEvents.
 
-    Real hardware path (on the Pi):
-      1. enable HDMI-CEC in /boot/firmware/config.txt (cec_enable=1,
-         dtoverlay=disable-bt; hdmi_blanking=2) — see hw/cec.md
-      2. `cec-client` (or cecctl monitor) emits lines like:
-             [<0.0>] CEC key pressed: 0x46
-      3. we map the code and inject via xdotool (X11) or uinput (Wayland).
-
-    Here it shells out to `cec-client --log-level=keys -p` and reads lines, so
-    tests can feed synthetic lines through the same parser.
+    HDMI-CEC must be enabled first (see hw/cec.md). cec-client prints lines like
+        DEBUG:   [   12345]	key pressed: up (1)
+    which parse_line() maps by key name (CEC_NAME_MAP); the sink injects the
+    key via xdotool (X11). Tests feed synthetic lines through the same parser.
     """
 
     name = "cec"
@@ -197,7 +192,7 @@ class CECBackend:
             self._thread.join(timeout=2)
 
 
-# xdotool injection (X11). On Wayland this would be a uinput write instead.
+# xdotool injection (X11 only).
 def inject_xdotool(ev: KeyEvent) -> None:
     key = XDO_KEY_MAP.get(ev.key, ev.key)
     if not ev.pressed:

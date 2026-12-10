@@ -1,5 +1,5 @@
 # PiellyBox config — copied to /etc/piellybox/config.yaml by install.sh
-# (chmod 600). Edit here before first boot, or via the phone pairing page.
+# (chmod 600). Edit it before first boot, or use scripts/piellybox-config.
 
 device_name: piellybox
 

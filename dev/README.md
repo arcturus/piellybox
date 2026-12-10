@@ -1,34 +1,41 @@
-# Dev VM (QEMU) — test almost everything without the Pi
+# Dev VM (QEMU) — test the control app and UI without the Pi
 
-An x86_64 Ubuntu 24.04 guest runs the *entire* software stack for real. Only
-the physical bits (HDMI-CEC hardware, video decode) stay on the Pi.
+An x86_64 Debian 13 (trixie) guest runs the control app (`dev/run_dev.py`, with
+fake WiFi/Tailscale by default), the SPA, kiosk Chrome and the phone remote.
+The physical bits (HDMI-CEC hardware, video decode) and the Pi install itself
+(`scripts/install.sh`, the production `piellybox-*` units) stay on the Pi.
 
 ## What it tests
 
 | Layer | In VM? | Notes |
 |---|---|---|
-| Control app + SPA + state machine | ✅ | runs identically to the Pi |
-| nmcli / NetworkManager client mode | ✅* | `*` with a USB WiFi dongle passed through, or `mac80211_hwsim` virtual radio for scan/AP logic |
-| Tailscale → real home node | ✅ | userspace daemon; VM actually joins your tailnet |
-| hostapd AP mode | ⚠️ | needs an AP-capable adapter (hwsim or dongle) |
-| Chromium kiosk + xdotool injection | ✅ | X11 on virtual display, watch via VNC |
-| CEC pipeline | ✅ (simulated) | `dev/fake-cec.py` emits the exact cec-client lines; parse→inject path runs end-to-end |
+| Control app + SPA + state machine | ✅ | same code as the Pi, started by `dev/run_dev.py` (not the production units) |
+| nmcli / NetworkManager client mode | ⚠️ | faked by default (`PIELLYBOX_FAKE_WIFI=1`); real only with the fake off and a USB WiFi dongle passed through or a `mac80211_hwsim` virtual radio |
+| Tailscale → real home node | ⚠️ | faked by default (`PIELLYBOX_FAKE_TAILSCALE=1`); tailscale is installed by provisioning, so the guest can join your tailnet with the fake off |
+| hostapd AP mode | ⚠️ | faked by default; needs an AP-capable adapter (hwsim or dongle) |
+| Chrome kiosk + CDP / xdotool injection | ✅ | Chrome-for-testing, X11 on virtual display, watch via VNC |
+| CEC pipeline | ✅ (simulated) | `dev/fake-cec.py` emits legacy `0x46`-style key lines (not the real cec-client format); pump→parse→inject path runs end-to-end |
+| `install.sh`, production systemd units | ❌ | Pi only |
 | HDMI-CEC hardware, video decode | ❌ | Pi only |
 
 ## One-time setup (needs your sudo — I can't run these from here)
 
 ```bash
-sudo apt install qemu-system-x86 qemu-utils
+sudo apt install qemu-system-x86 qemu-utils ovmf
 sudo usermod -aG kvm $USER     # KVM acceleration; log out/in afterwards
 ```
 
-(The base cloud image is already downloaded to `dev/q/ubuntu-generic-cloud.img`.)
+(`bash dev/dev.sh image` downloads the Debian trixie cloud image to
+`dev/qemu/debian-13-nocloud-amd64.qcow2` and bakes `dev/qemu/trixie-golden.qcow2`
+from it. The seed ISO builder `dev/qemu/mkseed.py` needs `pip install pycdlib`.)
 
 ## Run
 
 ```bash
 cd ~/playground/piellybox
-bash dev/dev.sh start      # boots VM: VNC localhost:5900, SSH port 2222
+bash dev/dev.sh image      # first time only: fetch + bake the base image
+bash dev/dev.sh start      # boots VM in the foreground: VNC localhost:5900, SSH port 2222
+bash dev/dev.sh provision  # other terminal, first time only: Chrome, tailscale, venv, autostart
 bash dev/dev.sh tunnel     # phone UI on http://127.0.0.1:18080
 ```
 
@@ -36,25 +43,31 @@ bash dev/dev.sh tunnel     # phone UI on http://127.0.0.1:18080
 `test`, `logs`, `shot`, `clean`, … Full walkthrough of the day-to-day loop,
 verification techniques, and gotchas: **[`docs/development.md`](../docs/development.md)**.
 
-cloud-init (built into the seed ISO by `mkseed.py`) installs NetworkManager,
-hostapd, dnsmasq, tailscale, xdotool, chromium, openbox + a virtual X session.
+cloud-init (seed ISO built by `mkseed.py`) installs NetworkManager, hostapd,
+dnsmasq-base, xdotool, cec-utils, openbox + a virtual X session. Provisioning
+(`dev/qemu/provision-vm.sh`), not cloud-init, installs Chrome-for-testing,
+tailscale, the venv and the autostart service.
 The base image stays pristine — all changes go to a qcow2 overlay; delete
-`piellybox-dev.qcow2` to reset the guest.
+`dev/qemu/piellybox-dev.qcow2` to reset the guest.
 
 ## Install PiellyBox inside the VM
 
-Already done in the existing image: source lives at
+Done by `bash dev/dev.sh provision`: source lives at
 `~/jellybox-deploy/piellybox/` with its own `.venv`, and a systemd service
-(`piellybox-dev-gui.service`) starts app + kiosk Chrome at boot. To push new
-code, use `bash dev/dev.sh deploy` from the host — no manual install needed.
+(`piellybox-dev-gui.service`) starts `dev/run_dev.py` + kiosk Chrome at boot. To
+push new code, use `bash dev/dev.sh deploy` from the host — no manual install
+needed. This is a dev setup: it does not run `scripts/install.sh` or the
+production units, so it says nothing about the Pi install.
 
 ## Test the CEC pipeline without a TV
 
 `CECBackend` takes its command as an argument (default `cec-client`). Point it
-at the shim — this exercises the *exact* parse→inject path the TV remote uses:
+at the shim — this exercises the pump and parser the TV remote uses (the shim
+emits legacy `0x46`-style lines, not the real cec-client `key pressed: up (1)`
+format, which is covered by the unit tests):
 
 ```bash
-# guest, inside ~/piellybox/src/control_app (with venv active):
+# guest, inside ~/jellybox-deploy/piellybox/src/control_app (with venv active):
 python3 - <<'EOF'
 import time, input_bridge
 b = input_bridge.CECBackend(cec_cmd=("python3", "../../dev/fake-cec.py", "--loop"))
@@ -63,15 +76,18 @@ time.sleep(10)   # watch keys stream in; Ctrl-C to stop
 EOF
 ```
 
-You should see `KEY: up`, `KEY: down`, … streaming. One-shot variant in another
+You should see `KEY: up True`, `KEY: down True`, … streaming. One-shot variant in another
 terminal: `python3 dev/fake-cec.py up down select`.
 
 ## Test real WiFi in the VM
 
+The dev app fakes WiFi by default; run it with `PIELLYBOX_FAKE_WIFI=0` to use
+the real `nmcli` path.
+
 Option A — USB dongle passthrough (best, exercises real radio + AP mode):
 ```bash
 lsusb                                   # find your dongle's vendor/product
-VENDOR=1d6f PRODUCT=012d ./start.sh     # pass it to the guest
+VENDOR=1d6f PRODUCT=012d dev/qemu/start.sh   # pass it to the guest
 # guest: nmcli device wifi list  → should scan; hostapd on the same adapter works
 ```
 
@@ -79,8 +95,9 @@ Option B — virtual radio (no hardware, good for scan/AP logic):
 ```bash
 # guest:
 sudo modprobe mac80211_hwsim numif=2    # two virtual radios
-sudo ifconfig wlan0 up                  # one as client…
-sudo /usr/lib/mac80211-hwsim/hostapd.sh -i wlan1   # …one as AP (PiellyBox-Setup)
+sudo ip link set wlan0 up               # one as client…
+# …and run hostapd on wlan1 as the AP (e.g. a copy of config/hostapd.conf
+# with interface=wlan1)
 ```
 
 ## Tailscale in the VM
@@ -90,13 +107,17 @@ sudo /usr/lib/mac80211-hwsim/hostapd.sh -i wlan1   # …one as AP (PiellyBox-Set
 sudo tailscale up --auth-key=tskey-auth-...   # your real key, or a throwaway node
 tailscale status                              # should show your home nodes
 ```
-This validates the exact `TailscaleManager` code path (status JSON parsing,
-home-node detection) against a live tailnet — no Pi needed.
+With the dev app started with `PIELLYBOX_FAKE_TAILSCALE=0`, this exercises the
+real `TailscaleManager` code path (status JSON parsing, home-node detection)
+against a live tailnet — no Pi needed. With the default fake it is not used.
 
 ## What still needs the Pi
 
-1. HDMI-CEC: real TV remote → cec-client line format can differ per brand;
-   verify codes with `cec-client -s` and extend `CEC_KEY_MAP`.
+1. HDMI-CEC: real TV remote → key names can differ per brand and the mapping
+   is not yet verified on hardware; watch `cec-client -d 8` and extend
+   `CEC_NAME_MAP`.
 2. Power-on video decode (Jellyfin playback performance).
-3. wlan0 client↔AP mode switching on the specific Pi 4 WiFi chip (RTL8821CU /
-   BCM4345) — the VM's adapter may behave differently.
+3. wlan0 client↔AP mode switching on the Pi 4's WiFi chip — the VM's adapter
+   may behave differently.
+4. `scripts/install.sh`, the production systemd units and the real pairing
+   hotspot — none of them run in the dev VM.

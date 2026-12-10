@@ -12,7 +12,7 @@ users:
     sudo: ALL=(ALL) NOPASSWD:ALL
     shell: /bin/bash
     ssh_authorized_keys:
-      # filled by start.sh from the host keypair (dev/q/id_ed25519.pub)
+      # filled by start.sh from the host keypair (dev/qemu/id_ed25519.pub)
       __PIELLYBOX_SSH_PUBKEY__
 write_files: []   # (golden base ships cloud-init + ssh; nothing to bake in)
 packages:

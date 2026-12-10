@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PiellyBox installer — run ONCE on a Raspberry Pi OS (bookworm, desktop) box.
+# PiellyBox installer — run from a checkout on a Raspberry Pi OS (trixie, desktop) box.
 # Idempotent-ish; safe to re-run. Installs deps, drops files, wires systemd +
 # sudoers so the unprivileged `piellybox` user can do the privileged bits.
 set -euo pipefail
