@@ -19,21 +19,31 @@ either from a checkout or piped:
 
 ```bash
 # from a checkout
-git clone <repo> piellybox && cd piellybox && sudo ./scripts/install.sh
+git clone https://github.com/arcturus/piellybox && cd piellybox && sudo ./scripts/install.sh
 
 # or piped, without a checkout
-curl -fsSL <repo>/raw/main/scripts/install.sh \
-  | sudo PIELLYBOX_REPO=https://github.com/<owner>/piellybox bash
+curl -fsSL https://raw.githubusercontent.com/arcturus/piellybox/main/scripts/install.sh \
+  | sudo bash
 ```
 
-There is no published repo URL yet, so `<repo>` / `<owner>` are placeholders.
-When piped, the script downloads the source tarball of `PIELLYBOX_REPO`
-(branch `PIELLYBOX_REF`, default `main`) and fails if neither `PIELLYBOX_REPO`
-nor `PIELLYBOX_TARBALL` is set.
+The repo is **private for now**, so the plain piped form only works once it is
+made public. Until then use a clone (with your GitHub credentials), or pass a
+GitHub token that can read the repo (a fine-grained token with read-only
+"Contents" access is enough):
+
+```bash
+TOKEN=<github token>
+curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github.raw" \
+  "https://api.github.com/repos/arcturus/piellybox/contents/scripts/install.sh?ref=main" \
+  | sudo PIELLYBOX_TOKEN="$TOKEN" bash
+```
+
+The token is only used for the download; it is not stored on the box.
 
 | Variable | Meaning |
 |---|---|
-| `PIELLYBOX_REPO` | repo URL to download from when not run from a checkout |
+| `PIELLYBOX_REPO` | repo URL to download from when not run from a checkout (default `https://github.com/arcturus/piellybox`) |
+| `PIELLYBOX_TOKEN` | GitHub token used for the download; needed while the repo is private |
 | `PIELLYBOX_REF` | branch to download (default `main`) |
 | `PIELLYBOX_TARBALL` | full URL of a source tarball (overrides `PIELLYBOX_REPO`/`PIELLYBOX_REF`) |
 | `PIELLYBOX_CONFIG` | path of a ready-made `config.yaml` to install instead of the example (ignored if `/etc/piellybox/config.yaml` already exists) |
