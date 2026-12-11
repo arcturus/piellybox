@@ -219,10 +219,13 @@ async def portal_open() -> bool:
     if sm.cur.state != State.PORTAL:
         return False
     url = wifi.portal_url(cfg.portal_probe_url)
-    if not url or not await pointer.cdp.navigate(url):
+    if not url:
+        return False
+    _portal_open = True  # before navigating: the keeper must not undo it midway
+    if not await pointer.cdp.navigate(url):
+        _portal_open = False
         log.warning("could not open the captive portal page (%r)", url)
         return False
-    _portal_open = True
     return True
 
 
@@ -238,14 +241,32 @@ async def portal_close() -> bool:
     return True
 
 
+def _kiosk_elsewhere(url: str | None) -> bool:
+    """The kiosk tab shows a web page that is not the PiellyBox UI."""
+    if not url or not url.startswith(("http://", "https://")):
+        return False
+    return urllib.parse.urlsplit(url).hostname not in ("127.0.0.1", "localhost")
+
+
+async def _portal_keeper_tick() -> None:
+    if _portal_open:
+        # signed in, WiFi dropped, or another network picked: leave the page
+        if sm.cur.state != State.PORTAL:
+            await portal_close()
+    elif sm.cur.state == State.PORTAL:
+        # a portal session expired while Jellyfin was on screen: bring the
+        # PiellyBox UI back so the TV can say what is going on
+        url = await asyncio.to_thread(pointer.cdp.current_url)
+        if _kiosk_elsewhere(url) and not _portal_open:
+            await pointer.cdp.navigate(HOME_URL)
+
+
 async def _portal_keeper() -> None:
-    """Leave the sign-in page as soon as the state machine leaves PORTAL
-    (signed in, WiFi dropped, another network picked)."""
+    """Keep the kiosk tab on the right page for the portal state."""
     while True:
         await asyncio.sleep(1.0)
         try:
-            if _portal_open and sm.cur.state != State.PORTAL:
-                await portal_close()
+            await _portal_keeper_tick()
         except Exception:  # noqa: BLE001
             log.exception("portal keeper failed")
 
@@ -256,7 +277,12 @@ async def _adopt_kiosk_page() -> None:
     keeper (or the user) can bring the UI back."""
     global _portal_open
     url = await asyncio.to_thread(pointer.cdp.current_url)
-    if not url or not url.startswith(("http://", "https://")):
+    if not url:
+        return
+    if url.startswith("chrome-error://"):
+        _portal_open = True  # a sign-in page that failed to load
+        return
+    if not url.startswith(("http://", "https://")):
         return
     host = urllib.parse.urlsplit(url).hostname
     ours = {"127.0.0.1", "localhost", urllib.parse.urlsplit(cfg.jellyfin_url).hostname}
@@ -504,6 +530,13 @@ async def handle_action(raw: str) -> dict | None:
         sm.release_picker()
     elif t == "retry":
         _new_attempt()
+        if sm.cur.state == State.PORTAL:
+            # "Check again": probe now and stay on the screen (a rescan would
+            # flash the splash); when it has cleared the next poll moves on
+            res = await asyncio.to_thread(wifi.connectivity, cfg.portal_probe_url)
+            if res == "portal":
+                return {"notice": "This network still needs sign-in."}
+            return None
         sm.force_scan()
     return None
 
@@ -533,9 +566,12 @@ async def api_state() -> dict:
 # ---------------------------------------------------------------------------
 @app.post("/api/portal/open")
 async def api_portal_open() -> JSONResponse:
+    if sm.cur.state != State.PORTAL:
+        return JSONResponse({"ok": False, "portal_open": _portal_open,
+                             "error": "no captive portal pending"}, status_code=409)
     ok = await portal_open()
     return JSONResponse({"ok": ok, "portal_open": _portal_open},
-                        status_code=200 if ok else 409)
+                        status_code=200 if ok else 502)
 
 
 @app.post("/api/portal/close")

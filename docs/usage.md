@@ -136,7 +136,8 @@ for you. All settings: [Changing settings](#changing-settings).)
    on the phone's keyboard. The phone is told to check the TV: the box drops
    the hotspot to join the network, so the result shows there.
 4. PiellyBox connects, starts Tailscale, waits for home — then Jellyfin opens
-   fullscreen.
+   fullscreen. (If the network has a sign-in page, that comes first — see
+   [WiFi with a sign-in page](#wifi-with-a-sign-in-page-captive-portals).)
 
 The hotspot's name, password and address come from `setup_ap.*` in
 `/etc/piellybox/config.yaml` — the one place they are set, used both for what
@@ -176,6 +177,7 @@ Two ways to change a setting:
    | `wifi_country` | `wifi_country` | 2-letter country code |
    | `ap_ssid` | `setup_ap.ssid` | hotspot name, 1–32 bytes |
    | `ap_passphrase` | `setup_ap.passphrase` | 8–63 ASCII characters, or `""` for an **open** hotspot |
+   | `portal_probe_url` | `portal_probe_url` | captive-portal check: a plain `http://` URL that answers `204 No Content` (`https://` is rejected); `""` turns detection off. Not asked by `setup` |
 
    `show` also prints `ts_hostname` (`tailscale.hostname`), which has no `set`
    key.
@@ -189,7 +191,8 @@ Two ways to change a setting:
 
 When changes take effect:
 
-- `jellyfin_url`, `home_node`, the auth key — when the control app restarts.
+- `jellyfin_url`, `home_node`, the auth key, `portal_probe_url` — when the
+  control app restarts.
 - Hotspot settings (`setup_ap.*`, and `wifi_country` for the hotspot) — **the
   next time the hotspot starts**; what the TV shows is read when the control
   app starts.
@@ -208,8 +211,10 @@ The full list of keys and what reads each one is in
 | Key | Action |
 |---|---|
 | ↑ / ↓ | Navigate lists (WiFi picker, status actions) |
+| ← / → | Move between the actions on the "This WiFi needs sign-in" screen |
 | OK / Select | Choose / confirm; retry on the error screen |
 | Back / Exit | Leave the re-pick picker; cancel phone pairing |
+| Home | Leave a network's sign-in page and return to the PiellyBox screen |
 
 Once Jellyfin has opened, Back/Home does **not** return to the PiellyBox UI
 (not implemented — the box lands in Jellyfin and stays there). Your Jellyfin
@@ -249,6 +254,83 @@ on the tailnet or for SSH. If the handoff doesn't happen, you can try the URL
 from another device on your tailnet. The banner stays up until PiellyBox hands
 off to Jellyfin.
 
+### WiFi with a sign-in page (captive portals)
+
+Hotel, café and airport networks often let a device join and then block the
+internet until someone completes a web page. PiellyBox detects this and shows
+that page on the TV. **This has so far only been run against a simulated portal
+in the dev environment — not on a real captive-portal network or a real Pi.**
+
+What you see: a few seconds after the box joins the network, the TV shows
+**"This WiFi needs sign-in"** with the network name, three actions and a QR
+code / address for the phone remote. There is no timeout on this screen.
+
+| Action | What it does |
+|---|---|
+| **Open sign-in page** | shows the network's own sign-in page on the TV |
+| **Pick another network** | opens the WiFi picker (Back returns here) |
+| **Check again** | re-checks the network now; if it still needs sign-in the screen says so, otherwise the box carries on |
+
+What to do:
+
+1. Put your phone on the **same WiFi** and scan the QR on the TV (or type the
+   address shown under it) — that opens the
+   [phone remote](#3-phone-as-mouse--keyboard). The phone may ask you to sign
+   in to the network first; that sign-in is the phone's own and does not
+   cover the box.
+2. Choose **Open sign-in page** with the TV remote (←/→, OK), or tap **Show
+   sign-in page on TV** on the phone remote.
+3. Fill the page in from the phone: drag to move the pointer, tap to click
+   fields, checkboxes and buttons, *⌨ Keys* to type.
+4. Submit it. Within a few seconds the box notices the network is open, puts
+   its own screen back on the TV and carries on to Tailscale and Jellyfin by
+   itself.
+
+*TV remote only:* you can open the sign-in page and leave it again, but the TV
+remote has no pointer and cannot type, so in practice a page with a form needs
+the phone.
+
+**Leaving the sign-in page without signing in:** press **Home** on the TV
+remote, or tap **Back to PiellyBox** on the phone remote. You are back on the
+"This WiFi needs sign-in" screen and can pick another network from there.
+
+**When the sign-in runs out** (many networks ask again after some hours or a
+day): the box goes back to the "needs sign-in" state instead of the "Can't
+reach home" error. If the PiellyBox screens are showing, the sign-in screen
+appears and you repeat the steps above. If Jellyfin is on the TV at that
+moment, playback stops loading and, a few seconds later, the box replaces
+Jellyfin with the sign-in screen by itself; after signing in it goes back to
+Jellyfin.
+
+**Not supported:**
+
+- WPA-Enterprise / 802.1X networks (user name + password at the WiFi level).
+- Portals that need an app rather than a web page.
+- Networks that block VPNs: sign-in works, but Tailscale still cannot connect
+  and after 60 s the box shows the normal "Can't reach home" error.
+- Accepting terms or filling in the form for you — you always do it yourself.
+- Reusing another device's sign-in (MAC cloning).
+- The phone remote needs the phone to reach the box over the WiFi. On a
+  network that keeps guests' devices apart from each other it will not load,
+  and then the form cannot be filled in.
+
+**Turning detection off, or using another test address.** To detect a portal
+the box asks `portal_probe_url` (by default
+`http://connectivitycheck.gstatic.com/generate_204`) over plain HTTP and
+expects an empty "204" answer; a redirect or a page instead means a portal. If
+a network blocks or rewrites that address, change it or turn detection off
+(the box then behaves as it did before: Tailscale is tried straight away):
+
+```bash
+sudo piellybox-config set portal_probe_url http://<another-host>/generate_204
+sudo piellybox-config set portal_probe_url ""     # detection off
+```
+
+The URL must be `http://` — a portal cannot intercept `https`, so an `https`
+address would never detect one. You can also edit `portal_probe_url:` in
+`/etc/piellybox/config.yaml` and restart the control app
+([Changing settings](#changing-settings)).
+
 ## 3. Phone as mouse + keyboard
 
 PiellyBox has no pointer of its own, so your phone is one: open the remote page
@@ -285,7 +367,11 @@ call the API. Only use it on networks you trust. (Deliberate for now — see
 | Jellyfin dot red (TS online) | Server not answering `GET /health` at `jellyfin_url`. Status screen → *Edit server*, or `piellybox-config set jellyfin_url …` over SSH. |
 | Forgot the Pi's address | It has a normal DHCP lease on whatever network it joined; check your router, or SSH via its tailnet name (`ssh <user>@<hostname>.<tailnet>`). |
 | Full reset of a bad state | `sudo systemctl restart piellybox-control` — the state machine re-observes from zero. |
-| WiFi needs a click-through page (hotel, café) | Captive portals are not handled; PiellyBox cannot get through them on its own. |
+| WiFi needs a click-through page (hotel, café) | See [WiFi with a sign-in page](#wifi-with-a-sign-in-page-captive-portals): *Open sign-in page*, then fill it in with the phone remote. |
+| TV says "This WiFi needs sign-in" but the network has none | The network blocks or rewrites the test address. If home is reachable anyway the box moves on by itself; otherwise set another `portal_probe_url`, or `""` to turn detection off. |
+| Signed in, but then "Can't reach home" | The network probably blocks VPNs, so Tailscale cannot connect — not supported. Check from a phone on the same WiFi whether Tailscale works there. |
+| "Could not open the sign-in page on this screen" | The control app could not reach the kiosk browser (DevTools connection on port 9222). `sudo systemctl restart piellybox-kiosk`, then try again. |
+| Sign-in page is on the TV and you want out | **Home** on the TV remote, or *Back to PiellyBox* on the phone remote. |
 | Forget a saved network | Remove its entry under `known_networks:` in `/etc/piellybox/config.yaml`, delete its NetworkManager profile (`sudo nmcli connection delete id <ssid>` — the watchdog reconnects saved profiles), restart the control service. |
 
 **Useful SSH one-liners:**

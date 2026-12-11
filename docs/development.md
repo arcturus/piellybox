@@ -25,8 +25,10 @@ bash dev/dev.sh run         # = python dev/run_dev.py (uses .venv-dev when prese
 # phone: http://127.0.0.1:8080/remote
 ```
 
-It runs the same control app on this machine with fake WiFi/Tailscale
-(listening on `0.0.0.0:8080`, config in `~/.piellybox-dev`). It does not start
+It runs the same control app on this machine with fake WiFi/Tailscale and a
+simulated captive-portal network (see
+[Captive portal (simulated)](#captive-portal-simulated)), listening on
+`0.0.0.0:8080`, config in `~/.piellybox-dev`. It does not start
 a kiosk Chrome — open the TV page in your own browser; the kiosk / CDP /
 xdotool integration is what the VM is for.
 
@@ -108,6 +110,7 @@ delete `dev/qemu/trixie-golden.qcow2`, re-run `image`. To reset a *guest* only:
 | `bash dev/dev.sh deploy` | **sync + restart service + wait until app answers** |
 | `bash dev/dev.sh sync` | Push host source → guest `~/jellybox-deploy/piellybox` only |
 | `bash dev/dev.sh test` | pytest on host (uses `.venv-dev` when present), then guest — guest run is skipped if the VM is down |
+| `bash dev/dev.sh portal-shots` | recapture the captive-portal screenshots in `docs/screenshots/` from the simulated portal (`dev/portal_shots.py`; needs a Chromium headless shell, `CHROME=` to override) |
 | `bash dev/dev.sh pdf` | regenerate `docs/PiellyBox-README.pdf` from `README.md` (`dev/build_pdf.py`: python-markdown → headless Chromium). Needs `pip install markdown` in `.venv-dev` and a Chromium/Chrome binary (Playwright's headless shell is picked up automatically; override with `CHROME=`). Run it after editing the README — the PDF is never edited by hand |
 | `bash dev/dev.sh tunnel [off]` | Manage host `:18080` → guest `:8080` (phone UI) |
 | `bash dev/dev.sh logs [-n N]` | Tail the control-app log in the guest |
@@ -137,7 +140,7 @@ explicit `tunnel` step.
 - **Phone UI**: `http://127.0.0.1:18080/remote?base=http://127.0.0.1:18080`
   (touchpad + virtual keyboard), pairing at `/pair?base=...`.
 - **App state**: `curl http://127.0.0.1:18080/api/state` —
-  splash → wifi_* → ts_connecting → `ready`.
+  splash → wifi_* → (`portal` →) ts_connecting → `ready`.
 - **Logs**: `bash dev/dev.sh logs -n 100` (guest `/tmp/jb-app.log`).
 - **Chrome/CDP**: guest port 9222, first page target from `/json/list`.
 
@@ -165,11 +168,115 @@ The app is headless to you — the proof is what renders. Three techniques:
    asyncio.run(main())
    ```
 
+## Captive portal (simulated)
+
+`dev/run_dev.py` — so `bash dev/dev.sh run` and the VM alike — simulates a
+hotel-style network, so the whole captive-portal flow can be run without
+travelling. What the simulation consists of:
+
+| Piece | What it is |
+|---|---|
+| `PIELLYBOX_FAKE_PORTAL` | comma-separated SSIDs that sit behind a portal. Default `Hotel_Guest`; `""` = none. Each is added to the fake scan as an open network. Needs the fake WiFi (on by default) |
+| `GET /dev/portal` | the simulated sign-in page ("Grand Hotel"): a text field, a terms checkbox, a *Connect* button |
+| `POST /dev/portal/accept` | what the form posts to (fields `room`, `terms=yes`); the fake network opens up |
+| `POST /dev/portal/expire` | the session runs out: the active network is behind the portal again |
+
+While a portal is pending, the fake connectivity check reports `portal` and the
+fake tailnet stays down. The real HTTP probe (`connectivity.py`) is not used
+with the fake WiFi, and `portal_probe_url` is ignored: "Open sign-in page"
+goes to `/dev/portal` on the app itself. Code: `src/control_app/shim.py`,
+`dev/fake_portal.py`. Other knobs that matter here: `FAKE_WIFI_CONNECT_S`
+(default 4), `FAKE_TS_UP_S` (4), `FAKE_HOME_ONLINE_S` (8), `PIELLYBOX_PORT`
+(8080), `PIELLYBOX_CDP_PORT` (9222).
+
+**You need a browser the app can steer.** "Open sign-in page" navigates the
+kiosk tab over the Chrome DevTools Protocol, so the TV page must be open in a
+Chromium started with `--remote-debugging-port=9222`:
+
+- **Dev VM:** the kiosk Chrome already runs that way. Watch it over VNC
+  (`localhost:5900`); the URLs below become `http://127.0.0.1:18080/…` through
+  the tunnel.
+- **Bare host:** start the app, then a Chromium of your own, e.g.
+
+  ```bash
+  bash dev/dev.sh run                    # terminal 1
+  chromium --remote-debugging-port=9222 --user-data-dir=/tmp/piellybox-kiosk \
+           --app=http://127.0.0.1:8080/  # terminal 2 — this window is "the TV"
+  ```
+
+  Without one, everything else still works, but "Open sign-in page" answers
+  "Could not open the sign-in page on this screen" (`POST /api/portal/open` →
+  502).
+
+**The flow, step by step** (bare host; ports as above):
+
+1. Get to the WiFi picker. A fresh `~/.piellybox-dev` config starts there; if
+   the app auto-connected to a known network, choose *Re-pick network* on the
+   status screen.
+2. Pick **Hotel_Guest**. It is open, so it connects directly; about 4–6 s later
+   the TV shows **"This WiFi needs sign-in"** and
+   `curl -s http://127.0.0.1:8080/api/state` shows `"state":"portal"`,
+   `"connectivity":"portal"`.
+3. Open the phone remote in another browser window:
+   `http://127.0.0.1:8080/remote` (it is also the QR on the portal screen). It
+   shows a *Show sign-in page on TV* button.
+4. Choose **Open sign-in page** on the TV (←/→, Enter), or tap the button on
+   the remote. The TV window now shows the Grand Hotel page and `/api/state`
+   has `"portal_open":true`.
+5. Fill it in **from the remote only**: move the pointer onto the text field
+   and tap, type a room number with *⌨ Keys*, tap the checkbox, tap *Connect*.
+   (Submitting without the room or the checkbox shows the page's own error.)
+6. Within a few seconds the TV is back on the PiellyBox status screen without
+   any further action, the state is `ts_connecting`, and it reaches `ready`
+   once the fake tailnet is up — if `jellyfin_url` in the dev config answers
+   `GET /health`; otherwise it ends on the usual error screen after 60 s, as
+   it always did in dev.
+
+Variations:
+
+- **Abandon the page:** at step 4, tap *Back to PiellyBox* on the remote, or
+  press Home (`{"type":"key","key":"home"}` on `/ws-remote`). The TV returns to
+  the "needs sign-in" screen; *Pick another network* leads to the picker.
+- **Session expiry:**
+
+  ```bash
+  curl -X POST http://127.0.0.1:8080/dev/portal/expire
+  ```
+
+  From `ready` the state goes `ready → ts_connecting → portal` in two polls
+  (about 5 s); from `ts_connecting` it can take up to ~13 s, because an
+  "open" probe answer is reused for 10 s. If the TV window had already been
+  handed off to Jellyfin, the control app navigates it back to the PiellyBox
+  UI (needs the DevTools connection), which shows the portal screen.
+- **No portal at all:** `PIELLYBOX_FAKE_PORTAL="" bash dev/dev.sh run` —
+  `Hotel_Guest` is not offered and no portal screen can appear.
+- **More than one:** `PIELLYBOX_FAKE_PORTAL="Hotel_Guest,CoffeeShop_Guest"`
+  also puts an existing fake network behind the portal.
+
+**Without any browser** (state machine and API only):
+
+```bash
+B=http://127.0.0.1:8080
+curl -X POST $B/api/pair -H 'content-type: application/json' \
+     -d '{"ssid":"Hotel_Guest","password":"","remember":false}'   # join it
+curl -s $B/api/state                                    # … "state":"portal"
+curl -s $B/dev/portal                                   # the sign-in page
+curl -X POST $B/dev/portal/accept -d 'room=101&terms=yes'   # sign in
+curl -s $B/api/state                                    # ts_connecting → ready
+curl -X POST $B/dev/portal/expire                       # session runs out
+curl -s $B/api/state                                    # … back to "portal"
+```
+
+Unit tests cover the probe classification and the transitions in and out of
+`portal`. What the simulation does not cover: a real portal's interception of
+the probe URL, real portal pages, and the Pi — none of that has been verified
+yet.
+
 ## Tests
 
 ```bash
 .venv-dev/bin/pip install pytest             # once; pytest must be in the venv
-.venv-dev/bin/python -m pytest tests -q   # from the repo root — 59 tests
+.venv-dev/bin/python -m pytest tests -q   # from the repo root
 bash dev/dev.sh test                         # host (+ guest when the VM is up)
 ```
 
@@ -220,13 +327,16 @@ format is covered by unit tests only.
 ```
 host:  ~/playground/piellybox/            ← you edit here
         src/control_app/app.py            FastAPI app, WS handlers (/ws, /ws-remote)
-        src/control_app/pointer.py        CDP + xdotool pointer/keyboard sinks
+        src/control_app/pointer.py        CDP + xdotool pointer/keyboard sinks; CdpSink.navigate (kiosk → URL)
+        src/control_app/connectivity.py   captive-portal HTTP probe (full / portal / limited / none)
+        src/control_app/shim.py           the fakes: WiFi, Tailscale, captive portal
         src/control_app/input_bridge.py   CEC parse → inject (TV remote)
         src/control_app/apconf.py         renders hostapd/dnsmasq config from config.yaml (Pi hotspot)
         src/control_app/static/*.html     TV SPA, phone pair page, phone remote UI
         dev/dev.sh                        ← this toolbox
         dev/qemu/start.sh                 VM launcher (VNC 5900, SSH 2222)
         dev/run_dev.py                    dev app launcher (fake WiFi/Tailscale shims; also what the guest runs)
+        dev/fake_portal.py                simulated sign-in page (/dev/portal…), mounted by run_dev.py
         scripts/install.sh                Pi installer (checkout or piped) — not run in the VM
         scripts/build_image.sh, lib/      flashable image builder + first-boot unit — not run in the VM
         scripts/kiosk-session.sh          Pi kiosk X session (Chromium only) — not run in the VM

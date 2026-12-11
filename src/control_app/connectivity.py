@@ -43,8 +43,9 @@ def classify(status: int, body: bytes = b"") -> str:
 def probe(url: str = DEFAULT_PROBE_URL, timeout: float = 3.0) -> str:
     """Probe `url` once. Never raises."""
     opener = urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
     try:
+        # inside the try: a mistyped URL in config.yaml must not kill the poller
+        req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
         with opener.open(req, timeout=timeout) as r:
             return classify(r.status, r.read(512))
     except urllib.error.HTTPError as e:

@@ -20,16 +20,19 @@
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │  Kiosk SPA (Chromium --kiosk)                               │
-│   splash · wifi picker · setup-QR · home/status · jellyfin  │
+│   splash · wifi picker · setup-QR · portal · home/status    │
+│   · jellyfin                                                │
 └───────────────▲───────────────────────────────▲─────────────┘
                 │ WebSocket (live status)       │ location.href = jellyfin_url
 ┌───────────────┴───────────────────────────────┴─────────────┐
 │  Control App (FastAPI, 0.0.0.0:8080, no authentication)     │
 │   · StateMachine (state.py)                                 │
 │   · WifiManager (wifi.py)      → nmcli / hostapd units      │
+│   · connectivity.py            → captive-portal HTTP probe  │
 │   · TailscaleManager (tailscale.py) → tailscale CLI         │
 │   · InputBridge  (input_bridge.py) ← CECBackend             │
 │   · PointerRouter (pointer.py) ← /ws-remote (phone remote)  │
+│       └ CdpSink.navigate → kiosk tab (sign-in page / back)  │
 │   · Phone-pairing page (/pair) + /api/pair                  │
 └───────────────▲───────────────────────────────▲─────────────┘
                 │ inject key events             │ start/stop, read status
@@ -65,8 +68,24 @@ verified on hardware.
 ## State machine (`state.py`)
 
 States (exactly these): `splash`, `wifi_scan`, `wifi_needed`,
-`wifi_connecting`, `ts_connecting`, `ready`, `error`. Happy path:
-`splash → ts_connecting → ready`; `wifi_needed` is the picker (and pairing).
+`wifi_connecting`, `portal`, `ts_connecting`, `ready`, `error`. Happy path:
+`splash → ts_connecting → ready`; `wifi_needed` is the picker (and pairing);
+`portal` is "WiFi up, but the network wants its sign-in page completed first".
+
+```
+WiFi comes up (from splash / wifi_scan / wifi_needed / wifi_connecting)
+   │
+   ├─ probe says "portal" ─────────► portal ◄──── probe says "portal" ────┐
+   │                                  │                                   │
+   │                                  │ probe no longer "portal"          │
+   │                                  ▼ (fresh 60 s timer)                │
+   └─ otherwise ─────────────────► ts_connecting ──────────────────────►──┤
+                                      │      ▲   └─ 60 s stuck ─► error ──┘
+                              all up  ▼      │ link lost
+                                    ready ───┘
+
+portal also leaves to: wifi_needed (WiFi dropped) · ready (home link fully up anyway)
+```
 
 Transitions are driven by a background poller (every 3s):
 - WiFi up? read from `nmcli -t -f ACTIVE,SSID device wifi`. While connected
@@ -75,15 +94,118 @@ Transitions are driven by a background poller (every 3s):
   node is matched against each online peer's HostName / DNSName.
 - Jellyfin reachable? HTTP GET of `<jellyfin_url>/health` (only checked once
   the home node is online).
+- Captive portal? one HTTP probe of `portal_probe_url` (see
+  [Captive portals](#captive-portals)); the result travels in the observation
+  as `connectivity` (`full` / `portal` / `limited` / `none`).
 
 Stuck timeout is 60 s: `wifi_connecting` / `ts_connecting` go to `error`, and
 the splash falls through to the picker if a known network never connects.
-`error` stays until the failing step recovers or the user retries.
+`error` stays until the failing step recovers or the user retries. `portal`
+has **no** stuck timeout — the user is working through a web form.
+
+`portal` transitions:
+
+| From | When | To |
+|---|---|---|
+| `splash`, `wifi_scan`, `wifi_needed`, `wifi_connecting` | WiFi just came up, probe says `portal`, home link not fully up | `portal` |
+| `ts_connecting` | probe says `portal` (home link not fully up) | `portal` |
+| `error` | WiFi up, probe says `portal`, home link not fully up | `portal` |
+| `portal` | WiFi dropped | `wifi_needed` (picker) |
+| `portal` | Tailscale, home node and Jellyfin all up (e.g. the probe host is blocked on a network that has no portal) | `ready` |
+| `portal` | probe result is anything but `portal` | `ts_connecting`, with a fresh 60 s timer |
+| `portal` | user: *Check again* (`retry`) | no transition of its own: the app probes at once; still `portal` → a notice on the TV, otherwise the next poll moves on as above |
+| `portal` | user: *Pick another network* (`rescan`) | `wifi_needed`, picker held open |
+
+An expired portal session needs no special case: the home link drops, `ready`
+falls back to `ts_connecting`, the probe says `portal`, and the next poll
+enters `portal` instead of waiting 60 s for the generic error.
 
 The SPA subscribes via WebSocket and re-renders on state change. When state ==
 `ready`, the SPA does `location.href = jellyfin_url` (single tab, no juggling).
 There is no path back from Jellyfin to the PiellyBox UI yet (README → "Future
-work / not implemented").
+work / not implemented"). The one exception is the portal state: if a portal
+session expires while Jellyfin is on screen, the portal keeper
+(`_portal_keeper_tick` in `app.py`) sees the `portal` state with the kiosk tab
+on a foreign page and navigates it back to the PiellyBox UI, which then shows
+the sign-in screen.
+
+## Captive portals
+
+**Detection: a probe made by the control app, not NetworkManager's
+connectivity check.** `connectivity.py` requests `portal_probe_url` (default
+`http://connectivitycheck.gstatic.com/generate_204`) over plain HTTP, without
+following redirects, 3 s timeout, and classifies the answer:
+
+| Answer | `connectivity` |
+|---|---|
+| `204`, or `200` with an empty body | `full` |
+| a `3xx` redirect, `200` with content, or `511` | `portal` |
+| any other HTTP status | `limited` |
+| no answer (no route, DNS failure, timeout) | `none` |
+
+NetworkManager can report `portal` itself, but only when a connectivity-check
+URI is configured for it, which would be one more thing for `install.sh` to
+write and keep in step with the base OS. Doing the probe in the app needs no
+system configuration, behaves the same on any base OS and in the dev
+environment, puts the probe URL in `config.yaml` with everything else, and
+lets the app decide when to probe. Whether Raspberry Pi OS enables
+NetworkManager's check by default has not been checked on hardware; the app
+does not depend on it either way.
+
+When the probe runs (`_connectivity` in `app.py`): only while WiFi is up and
+the home link is not fully up, and only if `portal_probe_url` is not empty
+(empty = detection off, always `full`). A `full` answer is reused for 10 s; any
+other answer is re-checked on every 3 s poll, so the box reacts quickly once
+the sign-in page has been completed. A user-initiated connect or retry
+discards the cached answer. Only `portal` changes the state machine; `limited`
+and `none` take the normal `ts_connecting` → `error` path. While the probe
+says `portal`, the one-time Tailscale auth key is not tried, so it is not
+spent on a network that cannot reach Tailscale yet.
+
+**Kiosk navigation helper.** The control app can send the kiosk tab to a URL
+and bring it back: `CdpSink.navigate(url)` in `pointer.py` (CDP
+`Page.navigate` on the kiosk's DevTools connection, port 9222) and
+`CdpSink.current_url()`. It is deliberately generic — the "return from
+Jellyfin" epic (#2) needs the same two operations and is meant to reuse it.
+There is no `xdotool` fallback: without a working DevTools connection the
+sign-in page cannot be shown (the TV gets a notice, the API answers 502).
+
+On top of it, in `app.py`:
+
+- `portal_open()` — only in the `portal` state: navigate the kiosk to
+  `WifiManager.portal_url()`, which is the probe URL itself; the portal
+  intercepts that request and answers with its own page. Sets `portal_open`.
+- `portal_close()` — navigate back to `http://127.0.0.1:8080/`.
+- A keeper task checks once a second and calls `portal_close()` as soon as
+  the state is no longer `portal` (signed in, WiFi dropped, another network
+  picked).
+- Leaving on purpose: while `portal_open` is set, the **Home** key (CEC or
+  phone) is consumed by the control app and closes the page; every other key
+  is passed to the page. The phone remote's "Back to PiellyBox" sends
+  `{type:"portal", action:"close"}`.
+- After a control-app restart, a kiosk found on an `http(s)` page whose host is
+  neither `127.0.0.1` / `localhost` nor the `jellyfin_url` host — or on
+  Chromium's error page — is taken to be a sign-in page that was open, so the
+  keeper or the user can bring the UI back.
+
+The sign-in page is opened in the kiosk's normal persistent profile, so its
+cookies are kept.
+
+API surface:
+
+| Where | What |
+|---|---|
+| `POST /api/portal/open` | show the sign-in page; `409` outside the `portal` state, `502` if the kiosk could not be navigated |
+| `POST /api/portal/close` | back to the PiellyBox UI; `502` if the kiosk could not be navigated |
+| `/ws` action `{type:"portal_open"}` | same as open, from the TV screen; on failure the socket gets `{notice: …}` |
+| `/ws-remote` message `{type:"portal", action:"open"}` / `action:"close"` | same, from the phone remote |
+| state snapshots (`/ws`, `/api/state`) | carry `connectivity` and `portal_open` |
+| `GET /api/config` | `remote_url`: the phone-remote address on the current network (QR on the portal screen) |
+
+Not supported: WPA-Enterprise / 802.1X, portals that need an app, networks
+that block VPNs, automatic acceptance of terms, MAC cloning. Not yet verified
+on a real captive-portal network or on Pi hardware; the dev environment
+simulates one (see [`development.md`](development.md#captive-portal-simulated)).
 
 ## Input backend abstraction (the growth seam)
 
@@ -124,11 +246,12 @@ class InputBackend(Protocol):
   `http://192.168.4.1:8080/pair`, served from the same FastAPI process (which
   always listens on all interfaces, without authentication). Only secured
   unknown networks go through pairing; known and open ones connect directly.
-  Captive-portal networks are not handled (README → "Future work / not
-  implemented").
+  `connectivity()` / `portal_url()` wrap the captive-portal probe (see
+  [Captive portals](#captive-portals)).
 - **TailscaleManager:** first run `tailscale up --auth-key=… --hostname=piellybox
   --accept-routes=false`, fired automatically once WiFi is up, Tailscale is
-  down and `tailscale.auth_key` is set (the key is then cleared from the file);
+  down and `tailscale.auth_key` is set — but not while the probe reports a
+  captive portal (the key is then cleared from the file);
   state persists in `/var/lib/tailscale`, so reboots just reconnect. Uses
   MagicDNS → home reachable by name.
 
@@ -152,6 +275,7 @@ drift apart.
 device_name: piellybox
 jellyfin_url: http://jellyfin.home.ts.net:8096
 wifi_country: US
+portal_probe_url: http://connectivitycheck.gstatic.com/generate_204   # "" = off
 tailscale:
   auth_key: ""            # one-time; cleared after first use
   hostname: piellybox
@@ -170,6 +294,7 @@ known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 | `device_name` | control app: stored and exposed via `/api/config` only |
 | `jellyfin_url` | control app: `/health` check, the banner, and the URL the SPA navigates to when `ready` |
 | `wifi_country` | `apconf.py` (`country_code` in the generated hostapd config); `install.sh` and `piellybox-config set wifi_country` (set the system WiFi regulatory domain) |
+| `portal_probe_url` | control app: captive-portal probe (`connectivity.py`) and the URL the kiosk opens to reach the sign-in page; plain `http://` only, empty = detection off |
 | `tailscale.auth_key` | control app → `tailscale up --auth-key=…`, then cleared from the file |
 | `tailscale.hostname` | control app → `tailscale up --hostname=…` |
 | `tailscale.home_node` | control app: the peer it looks for in `tailscale status --json` |
@@ -183,7 +308,7 @@ known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 Who writes it: `install.sh` (creates it from the example, or from
 `PIELLYBOX_CONFIG`, only if it does not exist), `scripts/piellybox-config`
 (`show` / `set` for `jellyfin_url`, `home_node`, `ts_auth_key`,
-`wifi_country`, `ap_ssid`, `ap_passphrase`; atomic write, then restarts the
+`wifi_country`, `ap_ssid`, `ap_passphrase`, `portal_probe_url`; atomic write, then restarts the
 control app), the control app itself (atomic rewrite when a network is paired,
 the auth key is used, or the server is edited from the TV), and for the
 flashable image `scripts/lib/preseed.py` (writes `piellybox.yaml` on the boot
@@ -202,6 +327,14 @@ work / not implemented").
 is not up), bring up the strongest saved NetworkManager WiFi profile in range.
 It does not surface diagnostics — the error screen comes from the state
 machine's 60 s stuck timeout.
+
+The watchdog does not act on a captive portal, and needed no change for it:
+behind a portal the WiFi link is active, so the reconnect branch is skipped,
+and `tailscaled` is running (it just cannot reach its servers), so it is not
+restarted. Both checks ask "is it running / associated", never "is the
+internet reachable". The control app does not reconnect WiFi or restart
+Tailscale on loss of internet either, so a pending portal can wait
+indefinitely.
 
 ## Why not an emulated Pi in QEMU
 

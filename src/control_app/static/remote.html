@@ -13,7 +13,9 @@
   #conn{font-size:12px;color:var(--mut)}
   #conn.ok{color:var(--ok)} #conn.bad{color:var(--bad)}
   #statebar{display:none;gap:6px;align-items:center;padding:8px 14px;font-size:12px;background:#241d10;border-bottom:1px solid var(--line);color:var(--acc)}
-  #statebar a{margin-left:auto;color:var(--acc);font-weight:600;text-decoration:none;border:1px solid var(--acc);border-radius:8px;padding:4px 10px}
+  #statebar a,#statebar button{flex:none;margin-left:auto;color:var(--acc);font-weight:600;font-size:12px;text-decoration:none;background:none;border:1px solid var(--acc);border-radius:8px;padding:4px 10px;white-space:nowrap}
+  #statebar button{display:none;padding:7px 10px}
+  #statebar button:active{background:#3a2e16}
   #pad{flex:1;position:relative;background:#08090c;border-bottom:1px solid var(--line);touch-action:none;cursor:crosshair}
   #cursor{position:absolute;width:14px;height:14px;border-radius:50%;background:var(--acc);box-shadow:0 0 6px rgba(255,179,71,.8);transform:translate(-50%,-50%);pointer-events:none;left:50%;top:50%}
   #hint{position:absolute;bottom:8px;width:100%;text-align:center;font-size:11px;color:var(--mut);pointer-events:none}
@@ -35,7 +37,7 @@
 </head>
 <body>
 <header><b>PiellyBox Remote</b><span id="conn">connecting…</span></header>
-<div id="statebar"><span>⚠ <span id="statetext"></span></span><a id="conf" href="#">Configure</a></div>
+<div id="statebar"><span>⚠ <span id="statetext"></span></span><a id="conf" href="#">Configure</a><button id="pbtn" type="button"></button></div>
 <div id="pad"><div id="cursor"></div><div id="hint">drag = move &nbsp;·&nbsp; tap/click = click &nbsp;·&nbsp; wheel/scroll = scroll</div></div>
 <div class="dock">
   <button id="lbtn" title="left click at cursor">🖱 Click</button>
@@ -64,7 +66,11 @@ function connect(){
   ws.onopen=()=>{ pongAt=Date.now(); conn.textContent='● live'; conn.className='ok'; };
   ws.onclose=()=>{ conn.textContent='reconnecting…'; conn.className='bad'; setTimeout(connect,1500); };
   ws.onerror=()=>ws.close();
-  ws.onmessage=(e)=>{ try{ if(JSON.parse(e.data).type==='pong') pongAt=Date.now(); }catch(_){} };
+  ws.onmessage=(e)=>{ try{
+    const m=JSON.parse(e.data);
+    if(m.type==='pong') pongAt=Date.now();
+    else if('ok' in m) portalReply(m.ok);
+  }catch(_){} };
 }
 connect();
 
@@ -186,19 +192,47 @@ document.getElementById('kbtn').onclick=()=>{
 
 // State-aware banner: when the box isn't on a network yet, offer one-tap
 // access to the pairing page instead of forcing the user back to the QR.
-const bar=document.getElementById('statebar'), stx=document.getElementById('statetext'), conf=document.getElementById('conf');
+// On a network with a captive portal it drives the sign-in page on the TV.
+const bar=document.getElementById('statebar'), stx=document.getElementById('statetext'),
+      conf=document.getElementById('conf'), pbtn=document.getElementById('pbtn');
 conf.href=(BASE||location.origin).replace(/\/$/,'')+'/pair'+(BASE?'?base='+encodeURIComponent(BASE):'');
+
+// what the bar's button does right now: 'open' | 'close' | null
+let portalAct=null, portalWait=0, portalFail=0;
+function renderBar(s){
+  portalAct = s.portal_open ? 'close' : (s.state==='portal' ? 'open' : null);
+  conf.style.display = portalAct ? 'none' : '';
+  pbtn.style.display = portalAct ? 'block' : 'none';
+  if(portalAct==='close'){
+    stx.textContent='The TV is showing the sign-in page — fill it in with the touchpad and keyboard';
+    pbtn.textContent='Back to PiellyBox';
+  }else if(portalAct==='open'){
+    stx.textContent = Date.now()<portalFail ? 'Couldn\'t show the sign-in page on the TV — try again'
+                                            : 'This WiFi needs sign-in before it allows internet';
+    pbtn.textContent='Show sign-in page on TV';
+  }else if(s.state==='wifi_needed'){
+    stx.textContent='PiellyBox isn\'t on a network yet — connect it to WiFi';
+  }
+  bar.style.display = (portalAct || s.state==='wifi_needed') ? 'flex' : 'none';
+}
+pbtn.onclick=()=>{
+  if(!portalAct) return;
+  portalWait=Date.now()+4000; portalFail=0;
+  send({type:'portal',action:portalAct});
+};
+// the server answers every remote message with {ok}; the first answer after a
+// tap on the bar's button is the portal one
+function portalReply(ok){
+  if(Date.now()>portalWait) return;
+  portalWait=0;
+  if(!ok) portalFail=Date.now()+6000;
+  pollState();
+}
 async function pollState(){
   try{
     const r=await fetch((BASE||'').replace(/\/$/,'')+'/api/state',{cache:'no-store'});
     if(!r.ok) return;
-    const s=await r.json();
-    if(s.state==='wifi_needed'){
-      stx.textContent='PiellyBox isn\'t on a network yet — connect it to WiFi';
-      bar.style.display='flex';
-    }else{
-      bar.style.display='none';
-    }
+    renderBar(await r.json());
   }catch(e){ /* box unreachable; conn badge already shows it */ }
 }
 pollState(); setInterval(pollState,3000);

@@ -9,6 +9,8 @@
 #   sudo piellybox-config set wifi_country ES
 #   sudo piellybox-config set ap_ssid MyBox-Setup
 #   sudo piellybox-config set ap_passphrase "something-long"     ("" = open)
+#   sudo piellybox-config set portal_probe_url http://example.org/generate_204
+#                                        ("" = captive-portal detection off)
 #
 # Edits config.yaml (PIELLYBOX_CONFIG_DIR, default /etc/piellybox) — the single
 # source of truth — and restarts the control service so it picks the values up.
@@ -17,7 +19,7 @@ set -euo pipefail
 
 CFG_DIR="${PIELLYBOX_CONFIG_DIR:-/etc/piellybox}"
 SVC="piellybox-control.service"   # on the Pi; dev VM uses piellybox-dev-gui
-KEYS="jellyfin_url | home_node | ts_auth_key | wifi_country | ap_ssid | ap_passphrase"
+KEYS="jellyfin_url | home_node | ts_auth_key | wifi_country | ap_ssid | ap_passphrase | portal_probe_url"
 
 # run python from the project venv when present (has pyyaml), else system python3
 PY=python3
@@ -41,6 +43,8 @@ WHERE = {
     "ts_auth_key": ("tailscale", "auth_key", ""),
     "ap_ssid": ("setup_ap", "ssid", "PiellyBox-Setup"),
     "ap_passphrase": ("setup_ap", "passphrase", "piellyboxsetup"),
+    "portal_probe_url": (None, "portal_probe_url",
+                         "http://connectivitycheck.gstatic.com/generate_204"),
 }
 
 
@@ -48,7 +52,10 @@ def get(key):
     section, name, default = WHERE[key]
     src = raw if section is None else (raw.get(section) or {})
     v = src.get(name, default)
-    return default if v is None else str(v)
+    if v is None:
+        # an empty `portal_probe_url:` line means "off" to the control app too
+        return "" if key == "portal_probe_url" else default
+    return str(v)
 
 
 def clean(key, val):
@@ -70,6 +77,14 @@ def clean(key, val):
         sys.exit("ap_ssid must be 1-32 bytes")
     elif key == "home_node" and not val:
         sys.exit("home_node must not be empty")
+    elif key == "portal_probe_url" and val:
+        val = val.strip()
+        if val.lower().startswith("https://"):
+            sys.exit("portal_probe_url must be plain http://: a captive portal cannot "
+                     "intercept https, so an https probe would never detect one")
+        if not val.startswith("http://") or len(val) <= len("http://") or " " in val:
+            sys.exit("portal_probe_url must start with http://, or be \"\" to turn "
+                     "captive-portal detection off")
     return val
 
 
@@ -81,6 +96,7 @@ if mode == "show":
     print(f"wifi_country  : {get('wifi_country')}")
     print(f"ap_ssid       : {get('ap_ssid')}")
     print(f"ap_passphrase : {get('ap_passphrase') or '(open hotspot)'}")
+    print(f"portal_probe_url: {get('portal_probe_url') or '(captive-portal detection off)'}")
 elif mode == "get":
     if args[0] not in WHERE:
         sys.exit(f"unknown key: {args[0]}")
