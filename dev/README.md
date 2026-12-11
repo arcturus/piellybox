@@ -17,6 +17,7 @@ on `http://127.0.0.1:8080/`.
 | nmcli / NetworkManager client mode | ⚠️ | faked by default (`PIELLYBOX_FAKE_WIFI=1`); real only with the fake off and a USB WiFi dongle passed through or a `mac80211_hwsim` virtual radio |
 | Tailscale → real home node | ⚠️ | faked by default (`PIELLYBOX_FAKE_TAILSCALE=1`); tailscale is installed by provisioning, so the guest can join your tailnet with the fake off |
 | hostapd AP mode | ⚠️ | faked by default; needs an AP-capable adapter (hwsim or dongle). The Pi's hotspot units and their generated config (`apconf.py up`) are not run here |
+| Captive portal | ✅ (simulated) | `PIELLYBOX_FAKE_PORTAL` (default `Hotel_Guest`) puts a fake open network behind a sign-in page served at `/dev/portal`; the real HTTP probe and real portal pages are not exercised |
 | Chrome kiosk + CDP / xdotool injection | ✅ | Chrome-for-testing, X11 on virtual display, watch via VNC |
 | CEC pipeline | ✅ (simulated) | `dev/fake-cec.py` emits legacy `0x46`-style key lines (not the real cec-client format); pump→parse→inject path runs end-to-end |
 | `install.sh`, production systemd units, bare-X kiosk session (`kiosk-session.sh`), flashable image / first boot | ❌ | Pi only — and not yet verified on hardware |
@@ -82,6 +83,30 @@ EOF
 
 You should see `KEY: up True`, `KEY: down True`, … streaming. One-shot variant in another
 terminal: `python3 dev/fake-cec.py up down select`.
+
+## Test the captive-portal flow
+
+`dev/run_dev.py` simulates a hotel-style network (in the VM and with
+`bash dev/dev.sh run`):
+
+- `PIELLYBOX_FAKE_PORTAL` — SSIDs behind the portal (default `Hotel_Guest`,
+  `""` = none).
+- `GET /dev/portal` — the sign-in page; its form posts `room` and `terms=yes`
+  to `POST /dev/portal/accept`.
+- `POST /dev/portal/expire` — the session runs out.
+
+In short, in the VM (TV on VNC `localhost:5900`, tunnel up): pick
+**Hotel_Guest** in the WiFi picker → the TV shows "This WiFi needs sign-in" →
+open `http://127.0.0.1:18080/remote?base=http://127.0.0.1:18080`, tap *Show
+sign-in page on TV*, fill the form in with the touchpad and keyboard → the TV
+returns to the status screen by itself. Then
+`curl -X POST http://127.0.0.1:18080/dev/portal/expire` brings the portal
+back. Opening the page on the TV needs a Chromium with
+`--remote-debugging-port=9222` (the VM's kiosk Chrome has it; on a bare host
+start one yourself).
+
+Step-by-step, the bare-host variant, a curl-only variant and the timings:
+[`docs/development.md`](../docs/development.md#captive-portal-simulated).
 
 ## Test real WiFi in the VM
 

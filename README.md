@@ -30,7 +30,7 @@ python3 -m venv .venv-dev && source .venv-dev/bin/activate
 pip install -r src/control_app/requirements.txt pytest
 bash dev/dev.sh run              # = python dev/run_dev.py: fake WiFi + Tailscale, listens on 0.0.0.0:8080
 # open http://127.0.0.1:8080 (TV) and http://127.0.0.1:8080/remote (phone)
-python -m pytest tests -q        # 59 unit tests, run from the repo root
+python -m pytest tests -q        # unit tests, run from the repo root
 ```
 
 On the Pi, `nmcli`/`tailscale`/`cec-client` are real; here they're mocked by the
@@ -114,7 +114,10 @@ the config lives in `/etc/piellybox/config.yaml`.
 ```
 BOOT → SPLASH
   └─ scan known WiFi (auto-connect strongest)
-       ├─ connected → start Tailscale → wait for home link
+       ├─ connected → captive portal in the way? (hotel/café sign-in page)
+       │     │            └─ yes → PORTAL screen → sign-in page on the TV,
+       │     │                     filled in from the phone → carries on below
+       │     └─ start Tailscale → wait for home link
        │                └─ up → kiosk loads Jellyfin [OK]
        └─ none/failed → WIFI PICKER (TV-remote navigable)
                           └─ pick SSID → known/open: connect directly
@@ -153,6 +156,27 @@ its own `PiellyBox-Setup` hotspot (WPA2 by default; its password is shown on the
 a QR on the TV; the phone joins it and types the target network's password on its
 real keyboard (no assumptions about the phone's own network).
 ![pairing](docs/screenshots/pairing.png)
+
+**Captive portal** — the WiFi is up but the network wants its sign-in page
+completed first (hotels, cafés): the box says so instead of timing out, and
+offers *Open sign-in page*, *Pick another network* and *Check again*, plus a QR
+for the phone remote. The four captures below come from the dev environment's
+simulated portal, not from a real hotel network.
+![portal detected](docs/screenshots/portal-detected.png)
+
+**Sign-in page on the TV** — *Open sign-in page* sends the kiosk to the
+network's own page (here the simulated "Grand Hotel" one); fill it in with the
+phone remote's touchpad and keyboard.
+![portal sign-in page](docs/screenshots/portal-page.png)
+
+**Phone remote during sign-in** — while the sign-in page is open the remote
+shows a *Back to PiellyBox* bar, which leaves the page without signing in (Home
+on the TV remote does the same).
+![phone remote with the Back to PiellyBox bar](docs/screenshots/portal-remote.png)
+
+**After sign-in** — the box notices the network has opened up, brings its own
+UI back and carries on to Tailscale and Jellyfin with no further action.
+![status screen after sign-in](docs/screenshots/portal-cleared.png)
 
 **Ready handoff** — WiFi + Tailscale + home node all green: one beat of this, then
 the kiosk navigates to Jellyfin.
@@ -197,6 +221,7 @@ config/            config.example.yaml  → copied to /etc/piellybox/config.yaml
                    (the single source of truth, hotspot settings included)
 src/control_app/   FastAPI app: state machine, WiFi/Tailscale wrappers,
                    TV kiosk SPA (static/), phone-pairing endpoint, CEC bridge,
+                   connectivity.py (captive-portal probe),
                    apconf.py (renders the hotspot's hostapd/dnsmasq config)
 services/          systemd units (control, kiosk, hostapd, dnsmasq, watchdog)
 scripts/           install.sh (the one installer: from a checkout or piped),
@@ -254,9 +279,19 @@ Current behaviour, stated plainly, and what would change it:
 - **No way back from Jellyfin.** Once the kiosk has navigated to Jellyfin it
   stays there; Back/Home on the remote does not return to the PiellyBox
   screens. *Future:* a way back to the status screen.
-- **Captive-portal WiFi is not handled.** Networks that need a click-through
-  page (hotels, cafés) are not detected or handled. *Future:* captive-portal
-  support.
+- **Captive-portal WiFi: handled for plain web sign-in pages, not yet
+  verified on a real one.** The box detects a network that needs a
+  click-through page (hotels, cafés), shows that page on the TV and continues
+  on its own once it has been completed with the phone remote
+  ([`docs/usage.md`](docs/usage.md#wifi-with-a-sign-in-page-captive-portals)). So
+  far this has only run against the dev environment's simulated portal — not
+  on a real captive-portal network, and not on a real Pi. Not supported:
+  WPA-Enterprise / 802.1X networks; portals that need an app; networks that
+  block VPNs (sign-in works, Tailscale still fails, and the box shows the
+  normal "Can't reach home" error); accepting terms automatically; MAC
+  cloning. The sign-in page is shown through Chromium's DevTools connection;
+  without it the page cannot be opened. *Future:* verification on real
+  networks.
 - **Fixed default hotspot passphrase.** The setup hotspot uses
   `piellyboxsetup` unless you change `setup_ap.passphrase` in `config.yaml`
   (`sudo piellybox-config set ap_passphrase …`). *Future:* a per-device

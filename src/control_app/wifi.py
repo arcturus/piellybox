@@ -12,6 +12,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
+import connectivity as conn
+
 
 @dataclass
 class WifiAp:
@@ -114,6 +116,24 @@ class WifiManager:
 
     def is_connected(self) -> bool:
         return self.active_ssid() is not None
+
+    # -- captive portals --------------------------------------------------
+    def connectivity(self, probe_url: str) -> str:
+        """full | portal | limited | none for the network we are on.
+
+        An empty probe_url turns detection off (always "full").
+        """
+        if not probe_url:
+            return conn.FULL
+        return conn.probe(probe_url)
+
+    def portal_url(self, probe_url: str) -> str:
+        """What the kiosk opens to reach the sign-in page.
+
+        A portal intercepts plain-HTTP requests, so asking for the probe URL
+        itself is what lands on the portal's own page.
+        """
+        return probe_url
 
     # -- setup AP mode ----------------------------------------------------
     AP_UNITS = ("piellybox-hostapd.service", "piellybox-dnsmasq.service")

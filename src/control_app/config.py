@@ -48,6 +48,9 @@ class Config:
     setup_ap_interface: str = "wlan0"
     setup_ap_channel: int = 6
     wifi_country: str = "US"  # regulatory domain (client + hotspot)
+    # plain-HTTP URL that answers 204; anything else means a captive portal.
+    # Empty = no captive-portal detection.
+    portal_probe_url: str = "http://connectivitycheck.gstatic.com/generate_204"
     known_networks: dict[str, KnownNetwork] = field(default_factory=dict)
 
     @classmethod
@@ -94,6 +97,8 @@ class Config:
             setup_ap_channel=int(ap.get("channel") or 6),
             # key absent -> default; explicitly empty -> leave the regdomain alone
             wifi_country=str(raw.get("wifi_country", cls().wifi_country) or "").upper(),
+            # key absent -> default; explicitly empty -> detection off
+            portal_probe_url=str(raw.get("portal_probe_url", cls().portal_probe_url) or ""),
             known_networks=nets,
         )
 
@@ -105,6 +110,7 @@ class Config:
             "device_name": self.device_name,
             "jellyfin_url": self.jellyfin_url,
             "wifi_country": self.wifi_country,
+            "portal_probe_url": self.portal_probe_url,
             "tailscale": {
                 "auth_key": self.ts_auth_key,
                 "hostname": self.ts_hostname,

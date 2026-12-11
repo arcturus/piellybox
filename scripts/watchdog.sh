@@ -3,6 +3,13 @@
 #   * tailscaled not running                    -> systemctl restart tailscaled
 #   * wifi down but a saved network is in range -> bring its NM profile up
 # The control app's state machine surfaces the result on TV; this just heals.
+#
+# Captive portals (hotel/café WiFi waiting for its sign-in page): nothing here
+# acts on them. Behind a portal the WiFi link is active, so the reconnect
+# branch is skipped, and tailscaled is running (it just cannot reach its
+# servers yet), so it is not restarted. Both checks look at "is it running /
+# is it associated", never at "is the internet reachable" — keep it that way,
+# or the watchdog will fight the control app's portal state.
 set -u
 
 # One value per line, unescaped: SSIDs may contain spaces, ':' or regex chars,

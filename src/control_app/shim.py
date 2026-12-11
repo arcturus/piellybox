@@ -12,6 +12,13 @@ Enable per subsystem with env vars (all default off):
                               cfg.jellyfin_url) — point it at demo.jellyfin.org
                               for a live handoff.
 
+  PIELLYBOX_FAKE_PORTAL=<ssid[,ssid]>  (needs FAKE_WIFI) these networks sit
+                              behind a captive portal: an open network with
+                              that name is added to the scan, connectivity
+                              reports "portal" and the fake tailnet stays down
+                              until portal_accept() is called (dev/run_dev.py
+                              serves the sign-in page at /dev/portal).
+
 Usage:  dev/run_dev.py imports this and calls install() before `app`.
 """
 from __future__ import annotations
@@ -28,8 +35,36 @@ FAKE_APS = [
     ("eduroam", 38, True),
 ]
 
-# shared timeline: set when WiFi "connects"; TS delays are relative to it
-_T = {"active_at": None}
+# shared timeline: set when WiFi "connects"; TS delays are relative to it.
+# "blocked" = the active network's captive portal has not been cleared yet.
+_T = {"active_at": None, "blocked": False}
+
+# captive-portal simulation
+_PORTAL = {"ssids": set(), "cleared": set(), "active": None}
+
+
+def portal_ssids() -> set[str]:
+    return {x.strip() for x in os.environ.get("PIELLYBOX_FAKE_PORTAL", "").split(",") if x.strip()}
+
+
+def portal_pending() -> bool:
+    """The active fake network is behind a portal nobody has signed in to."""
+    a = _PORTAL["active"]
+    return bool(a and a in _PORTAL["ssids"] and a not in _PORTAL["cleared"])
+
+
+def portal_accept() -> None:
+    """The sign-in form was submitted: the network opens up."""
+    if _PORTAL["active"]:
+        _PORTAL["cleared"].add(_PORTAL["active"])
+    _T["blocked"] = False
+    _T["active_at"] = time.time()  # tailscale can start coming up from now
+
+
+def portal_expire() -> None:
+    """The portal session ran out: back behind the sign-in page."""
+    _PORTAL["cleared"].clear()
+    _T["blocked"] = portal_pending()
 
 
 def install() -> None:
@@ -46,21 +81,35 @@ def _install_fake_wifi() -> None:
     connect_s = float(os.environ.get("FAKE_WIFI_CONNECT_S", "4"))
     state = {"ssid": None, "ready_at": 0.0}
 
+    _PORTAL["ssids"] = portal_ssids()
+
     def scan(self):
-        aps = FAKE_APS
+        have = {a[0] for a in FAKE_APS}
+        aps = FAKE_APS + [(s, 64, False) for s in sorted(_PORTAL["ssids"] - have)]
         filt = os.environ.get("PIELLYBOX_FAKE_AP_FILTER")
         if filt:
             want = {x.strip() for x in filt.split(",")}
             aps = [a for a in aps if a[0] in want]
-        return [
+        # like the real scan: remember the list (the app looks networks up in
+        # it, e.g. to connect to an open one without the pairing hotspot)
+        self.last_scan = [
             WifiAp(ssid=s, signal=sig, secured=sec) for s, sig, sec in aps
         ]
+        return list(self.last_scan)
 
     def connect(self, ssid: str, password: str = "") -> bool:
         state["ssid"] = ssid
         state["ready_at"] = time.time() + connect_s
         _T["active_at"] = state["ready_at"]  # TS clock starts at wifi-up
+        _PORTAL["active"] = ssid
+        _T["blocked"] = portal_pending()
         return True
+
+    def connectivity(self, probe_url: str) -> str:
+        return "portal" if (active_ssid(self) and portal_pending()) else "full"
+
+    def portal_url(self, probe_url: str) -> str:
+        return f"http://127.0.0.1:{self.port}/dev/portal"
 
     def active_ssid(self):
         if state["ssid"] and time.time() >= state["ready_at"]:
@@ -70,6 +119,8 @@ def _install_fake_wifi() -> None:
     WifiManager.scan = scan
     WifiManager.connect = connect
     WifiManager.active_ssid = active_ssid
+    WifiManager.connectivity = connectivity
+    WifiManager.portal_url = portal_url
     # AP mode in the VM: no wlan0, but track state so the TV pairing screen
     # (state.ap_on) and /api/pair flow are fully exercisable.
     ap_state = {"on": False}
@@ -96,11 +147,11 @@ def _install_fake_tailscale() -> None:
 
     def is_up(self):
         t = _T["active_at"]
-        return t is not None and time.time() >= t + up_after
+        return t is not None and not _T["blocked"] and time.time() >= t + up_after
 
     def home_online(self, name, data=None):
         t = _T["active_at"]
-        return t is not None and time.time() >= t + home_after
+        return t is not None and not _T["blocked"] and time.time() >= t + home_after
 
     def self_ip(self, data=None):
         # assigned IP appears as soon as the fake tailnet is "up"

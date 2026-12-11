@@ -7,6 +7,7 @@ Serves:
   /api/pair    POST {ssid, password} -> connect + remember
   /api/config  GET/PUT jellyfin_url, device_name, ts_auth_key
   /remote      phone touchpad/keyboard page, driven over /ws-remote
+  /api/portal/{open,close}  show / leave a captive portal's sign-in page
 
 On the Pi, piellybox-control.service runs this under systemd and
 piellybox-kiosk.service points Chromium --kiosk at http://127.0.0.1:8080. The
@@ -19,6 +20,9 @@ import asyncio
 import json
 import logging
 import os
+import socket
+import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -60,6 +64,29 @@ def _jellyfin_reachable(url: str) -> bool:
         return False
 
 
+# last captive-portal probe: (ssid, monotonic time, result)
+_probe_last: tuple[str | None, float, str] = (None, 0.0, "full")
+
+
+def _connectivity(active: str | None, all_green: bool) -> str:
+    """Captive-portal probe for the network we are on.
+
+    Skipped while the home link is fully up (nothing to explain, and playback
+    should not share the link with probes). A "full" answer is trusted for a
+    few polls; anything else is re-checked every poll so the TV reacts as soon
+    as the sign-in page has been completed.
+    """
+    global _probe_last
+    if not active or all_green or not cfg.portal_probe_url:
+        return "full"
+    ssid, at, res = _probe_last
+    if ssid == active and res == "full" and time.monotonic() - at < 10:
+        return res
+    res = wifi.connectivity(cfg.portal_probe_url)
+    _probe_last = (active, time.monotonic(), res)
+    return res
+
+
 def observe() -> Observation:
     """Read the world for the state machine. Runs in an executor thread."""
     active = wifi.active_ssid()
@@ -88,6 +115,7 @@ def observe() -> Observation:
         ap_on=wifi.is_ap_on(),
         ts_ip=ts.self_ip(st) if ts_up else None,
         jellyfin_url=cfg.jellyfin_url,
+        connectivity=_connectivity(active, bool(ts_up and home_online and jellyfin_ok)),
     )
 
 
@@ -107,9 +135,10 @@ _ts_key_tried: str | None = None
 
 def _new_attempt() -> None:
     """A user asked for a (re)connect: forget what was tried before."""
-    global _attempt
+    global _attempt, _probe_last
     _attempt = None
     _failed.clear()
+    _probe_last = (None, 0.0, "full")  # re-probe for a captive portal now
 
 
 def _password_for(ssid: str) -> str:
@@ -125,6 +154,8 @@ def _tailscale_bringup(obs: Observation) -> None:
     key = cfg.ts_auth_key
     if not (obs.wifi_connected and not obs.ts_up and key and key != _ts_key_tried):
         return
+    if obs.connectivity == "portal":
+        return  # no internet yet: don't burn the one try on this key
     _ts_key_tried = key
     if ts.up(key):
         cfg.ts_auth_key = ""  # single-use: don't keep it on disk
@@ -168,12 +199,130 @@ def _observe_with_side_effects() -> Observation:
 
 sm = StateMachine(observe=_observe_with_side_effects, interval=3.0)
 
-# input bridge: CEC on the Pi; inert in dev (no cec-client)
-bridge = input_bridge.InputBridge(sink=input_bridge.inject_xdotool)
-bridge.set_backend(input_bridge.CECBackend())
-
 # phone-as-mouse: pointer router (CDP primary, xdotool fallback)
 pointer = PointerRouter(cdp_port=int(os.environ.get("PIELLYBOX_CDP_PORT", "9222")))
+
+# ---------------------------------------------------------------------------
+# Kiosk navigation: the control app can send the kiosk tab to another page
+# (a captive portal's sign-in page) and bring it back to its own UI.
+# ---------------------------------------------------------------------------
+HOME_URL = f"http://127.0.0.1:{PORT}/"
+# True while the kiosk tab shows a captive portal's sign-in page instead of
+# the PiellyBox UI.
+_portal_open = False
+_loop: asyncio.AbstractEventLoop | None = None
+
+
+async def portal_open() -> bool:
+    """Show the network's sign-in page on the TV. Only valid in PORTAL."""
+    global _portal_open
+    if sm.cur.state != State.PORTAL:
+        return False
+    url = wifi.portal_url(cfg.portal_probe_url)
+    if not url:
+        return False
+    _portal_open = True  # before navigating: the keeper must not undo it midway
+    if not await pointer.cdp.navigate(url):
+        _portal_open = False
+        log.warning("could not open the captive portal page (%r)", url)
+        return False
+    return True
+
+
+async def portal_close() -> bool:
+    """Bring the kiosk back to the PiellyBox UI (sign-in done or abandoned)."""
+    global _portal_open
+    if not _portal_open:
+        return True
+    if not await pointer.cdp.navigate(HOME_URL):
+        log.warning("could not navigate the kiosk back to %s", HOME_URL)
+        return False
+    _portal_open = False
+    return True
+
+
+def _kiosk_elsewhere(url: str | None) -> bool:
+    """The kiosk tab shows a web page that is not the PiellyBox UI."""
+    if not url or not url.startswith(("http://", "https://")):
+        return False
+    return urllib.parse.urlsplit(url).hostname not in ("127.0.0.1", "localhost")
+
+
+async def _portal_keeper_tick() -> None:
+    if _portal_open:
+        # signed in, WiFi dropped, or another network picked: leave the page
+        if sm.cur.state != State.PORTAL:
+            await portal_close()
+    elif sm.cur.state == State.PORTAL:
+        # a portal session expired while Jellyfin was on screen: bring the
+        # PiellyBox UI back so the TV can say what is going on
+        url = await asyncio.to_thread(pointer.cdp.current_url)
+        if _kiosk_elsewhere(url) and not _portal_open:
+            await pointer.cdp.navigate(HOME_URL)
+
+
+async def _portal_keeper() -> None:
+    """Keep the kiosk tab on the right page for the portal state."""
+    while True:
+        await asyncio.sleep(1.0)
+        try:
+            await _portal_keeper_tick()
+        except Exception:  # noqa: BLE001
+            log.exception("portal keeper failed")
+
+
+async def _adopt_kiosk_page() -> None:
+    """After a control-app restart: a kiosk left on a foreign page that is not
+    Jellyfin can only be a sign-in page we opened — treat it as one, so the
+    keeper (or the user) can bring the UI back."""
+    global _portal_open
+    url = await asyncio.to_thread(pointer.cdp.current_url)
+    if not url:
+        return
+    if url.startswith("chrome-error://"):
+        _portal_open = True  # a sign-in page that failed to load
+        return
+    if not url.startswith(("http://", "https://")):
+        return
+    host = urllib.parse.urlsplit(url).hostname
+    ours = {"127.0.0.1", "localhost", urllib.parse.urlsplit(cfg.jellyfin_url).hostname}
+    if host not in ours:
+        _portal_open = True
+
+
+def _key_sink(ev: input_bridge.KeyEvent) -> None:
+    """Remote keys (CEC / phone) on their way to the browser.
+
+    While a sign-in page is on screen, Home leaves it; every other key goes to
+    the page so its form can be used.
+    """
+    if _portal_open and ev.key == "home":
+        if ev.pressed and _loop is not None:
+            asyncio.run_coroutine_threadsafe(portal_close(), _loop)
+        return
+    input_bridge.inject_xdotool(ev)
+
+
+# input bridge: CEC on the Pi; inert in dev (no cec-client)
+bridge = input_bridge.InputBridge(sink=_key_sink)
+bridge.set_backend(input_bridge.CECBackend())
+
+
+def _snap(d: dict) -> dict:
+    """State snapshot for clients: machine state + where the kiosk is."""
+    snap = dict(d)
+    snap["portal_open"] = _portal_open
+    return snap
+
+
+def _lan_ip() -> str | None:
+    """This box's address on the current network (for the phone-remote URL)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("192.0.2.1", 9))  # no packet is sent for UDP connect
+            return sk.getsockname()[0]
+    except OSError:
+        return None
 
 # broadcast channel for the remote-pointer position: TV UI wants the dot to
 # follow the phone in real time, not on the 3s state-poll cadence.
@@ -202,9 +351,12 @@ app = FastAPI(title="PiellyBox control")
 
 @app.on_event("startup")
 async def _start() -> None:
-    pointer.bind_loop(asyncio.get_running_loop())
+    global _loop
+    _loop = asyncio.get_running_loop()
+    pointer.bind_loop(_loop)
     await sm.start()
     asyncio.create_task(_cdp_watcher())
+    asyncio.create_task(_portal_keeper())
 
 
 async def _cdp_watcher() -> None:
@@ -218,6 +370,7 @@ async def _cdp_watcher() -> None:
         if await pointer.cdp.connect():
             # keep a visible dot even after the kiosk leaves our SPA (Jellyfin).
             await pointer.cdp.install_overlay()
+            await _adopt_kiosk_page()
             break
         await asyncio.sleep(0.5)
     # start the keeper even if Chrome wasn't up in time: it reconnects itself
@@ -280,7 +433,7 @@ async def ws_state(socket: WebSocket) -> None:
     t_state = t_action = t_rptr = None
     try:
         # initial snapshot
-        snap = dict(sm.cur.__dict__)
+        snap = _snap(sm.cur.__dict__)
         if pointer.cx is not None:
             snap["px"], snap["py"] = pointer.cx, pointer.cy
         await socket.send_json({"state": snap})
@@ -302,7 +455,7 @@ async def ws_state(socket: WebSocket) -> None:
                 await socket.send_json({"rptr": [px, py]})
                 t_rptr = asyncio.create_task(rptr_q.get())
             if t_state in done:
-                snap = dict(t_state.result())
+                snap = _snap(t_state.result())
                 # carry the remote-pointer position so the TV can draw a dot
                 if pointer.cx is not None:
                     snap["px"], snap["py"] = pointer.cx, pointer.cy
@@ -310,9 +463,12 @@ async def ws_state(socket: WebSocket) -> None:
                 t_state = asyncio.create_task(q.get())
             if t_action in done:
                 try:
-                    await handle_action(t_action.result())
+                    reply = await handle_action(t_action.result())
                 except Exception:  # a bad message must not drop the TV socket
                     log.exception("SPA action failed")
+                    reply = None
+                if reply:
+                    await socket.send_json(reply)
                 t_action = asyncio.create_task(actions.get())
     except WebSocketDisconnect:
         pass
@@ -324,8 +480,10 @@ async def ws_state(socket: WebSocket) -> None:
         rptr_subs.discard(rptr_q)
 
 
-async def handle_action(raw: str) -> None:
+async def handle_action(raw: str) -> dict | None:
     """SPA -> control-app actions (TV remote / on-screen).
+
+    May return a message for the socket that sent the action (e.g. a notice).
 
     nmcli/systemctl calls take seconds: they run in a thread so the event loop
     (all WebSockets) keeps breathing.
@@ -333,10 +491,15 @@ async def handle_action(raw: str) -> None:
     try:
         msg = json.loads(raw)
     except json.JSONDecodeError:
-        return
+        return None
     if not isinstance(msg, dict):
-        return
+        return None
     t = msg.get("type")
+    if t == "portal_open":
+        # the page unloads when this works, so only failure needs a reply
+        if not await portal_open():
+            return {"notice": "Could not open the sign-in page on this screen."}
+        return None
     if t == "connect" and msg.get("ssid"):
         ssid = str(msg["ssid"])
         seen = next((a for a in wifi.last_scan if a.ssid == ssid), None)
@@ -367,7 +530,15 @@ async def handle_action(raw: str) -> None:
         sm.release_picker()
     elif t == "retry":
         _new_attempt()
+        if sm.cur.state == State.PORTAL:
+            # "Check again": probe now and stay on the screen (a rescan would
+            # flash the splash); when it has cleared the next poll moves on
+            res = await asyncio.to_thread(wifi.connectivity, cfg.portal_probe_url)
+            if res == "portal":
+                return {"notice": "This network still needs sign-in."}
+            return None
         sm.force_scan()
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -387,7 +558,27 @@ async def pair_page() -> FileResponse:
 @app.get("/api/state")
 async def api_state() -> dict:
     """Current machine state (polling-friendly mirror of the WebSocket feed)."""
-    return dict(sm.cur.__dict__)
+    return _snap(sm.cur.__dict__)
+
+
+# ---------------------------------------------------------------------------
+# Captive portal: show / leave the network's sign-in page on the TV
+# ---------------------------------------------------------------------------
+@app.post("/api/portal/open")
+async def api_portal_open() -> JSONResponse:
+    if sm.cur.state != State.PORTAL:
+        return JSONResponse({"ok": False, "portal_open": _portal_open,
+                             "error": "no captive portal pending"}, status_code=409)
+    ok = await portal_open()
+    return JSONResponse({"ok": ok, "portal_open": _portal_open},
+                        status_code=200 if ok else 502)
+
+
+@app.post("/api/portal/close")
+async def api_portal_close() -> JSONResponse:
+    ok = await portal_close()
+    return JSONResponse({"ok": ok, "portal_open": _portal_open},
+                        status_code=200 if ok else 502)
 
 
 @app.get("/api/qr")
@@ -461,7 +652,14 @@ async def api_get_config() -> dict:
         "ap_ip": cfg.setup_ap_ip,
         "ap_passphrase": cfg.setup_ap_passphrase,
         "pair_url": wifi.qr_payload(),
+        "remote_url": _remote_url(),
     }
+
+
+def _remote_url() -> str | None:
+    """Phone-remote address on the network the box is on now."""
+    ip = _lan_ip()
+    return f"http://{ip}:{PORT}/remote" if ip else None
 
 
 @app.put("/api/config")
@@ -545,6 +743,12 @@ async def _remote_event(msg: dict, raw: str) -> bool:
             None if x is None else float(x),
             None if y is None else float(y),
             str(msg.get("button", "left")))
+    if t == "portal":
+        # {"type":"portal","action":"open"|"close"}: the phone can show the
+        # sign-in page on the TV and bring the PiellyBox UI back
+        if msg.get("action") == "close":
+            return await portal_close()
+        return await portal_open()
     if t == "wheel":
         # scroll at the tracked cursor position: the phone pad's own
         # coordinates are not screen coordinates
@@ -558,6 +762,6 @@ async def _remote_event(msg: dict, raw: str) -> bool:
             return await pointer.akey(key, text=text, pressed=True)
         ev = input_bridge.parse_remote_message(raw)
         if ev is not None:
-            await asyncio.to_thread(input_bridge.inject_xdotool, ev)
+            await asyncio.to_thread(_key_sink, ev)
         return True
     return False

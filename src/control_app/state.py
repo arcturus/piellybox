@@ -9,6 +9,8 @@ States:
   WIFI_SCAN       looking for a known network in range
   WIFI_NEEDED     no known network found -> show picker (pairing available)
   WIFI_CONNECTING connecting to a chosen SSID
+  PORTAL          wifi up, but a captive portal blocks the internet: the user
+                  must complete the network's sign-in page (no timeout)
   TS_CONNECTING   wifi up, waiting for tailscale home link
   READY           everything green -> launch Jellyfin
   ERROR           stuck; diagnostics screen shows the failing step
@@ -32,6 +34,7 @@ class State(str, enum.Enum):
     WIFI_SCAN = "wifi_scan"
     WIFI_NEEDED = "wifi_needed"
     WIFI_CONNECTING = "wifi_connecting"
+    PORTAL = "portal"
     TS_CONNECTING = "ts_connecting"
     READY = "ready"
     ERROR = "error"
@@ -48,6 +51,9 @@ class Observation:
     ap_on: bool = False  # setup hotspot currently up (phone pairing in flight)
     ts_ip: str | None = None  # this device's assigned Tailscale IP (banner)
     jellyfin_url: str = ""  # configured target, surfaced for the UI banner
+    # full | portal | limited | none (connectivity.py). "full" also when the
+    # probe is off or was skipped because the home link is already up.
+    connectivity: str = "full"
 
 
 @dataclass
@@ -63,6 +69,7 @@ class MachineState:
     ap_on: bool = False  # setup hotspot is up -> TV shows the pairing screen
     ts_ip: str | None = None  # assigned tailnet IP -> top banner (fallback URL)
     jellyfin_url: str = ""
+    connectivity: str = "full"
 
 
 def transition(
@@ -80,7 +87,7 @@ def transition(
 
     if s in (State.SPLASH, State.WIFI_SCAN):
         if obs.wifi_connected and obs.active_ssid:
-            return _go(State.TS_CONNECTING, ssid=obs.active_ssid, obs=obs)
+            return _online(obs)
         # not yet connected: a known net is in range? give the connect attempt
         # (fired by the poller) up to stuck_timeout, otherwise drop to the
         # picker — a stale stored password must not strand us on the splash.
@@ -90,7 +97,7 @@ def transition(
 
     if s == State.WIFI_NEEDED:
         if obs.wifi_connected and obs.active_ssid:
-            return _go(State.TS_CONNECTING, ssid=obs.active_ssid, obs=obs)
+            return _online(obs)
         return _stamp(cur, obs)  # user is picking; nothing else to do
 
     if s == State.WIFI_CONNECTING:
@@ -99,7 +106,7 @@ def transition(
         if obs.wifi_connected and obs.active_ssid and (
             cur.ssid is None or obs.active_ssid == cur.ssid
         ):
-            return _go(State.TS_CONNECTING, ssid=obs.active_ssid, obs=obs)
+            return _online(obs)
         if time.time() - cur.updated > stuck_timeout:
             return _go(
                 State.ERROR, ssid=cur.ssid,
@@ -107,11 +114,28 @@ def transition(
             )
         return _stamp(cur, obs)  # give the connect attempt a moment
 
+    if s == State.PORTAL:
+        if not obs.wifi_connected:
+            return _go(State.WIFI_NEEDED, error_step="wifi dropped", obs=obs)
+        if _all_green(obs):
+            # the probe says "portal" but home answers (e.g. the probe host is
+            # blocked on this network): never hold the user here
+            return _go(State.READY, ssid=obs.active_ssid or cur.ssid, obs=obs)
+        if obs.connectivity != "portal":
+            # signed in (or the portal went away): fresh timer for tailscale
+            return _go(State.TS_CONNECTING, ssid=obs.active_ssid or cur.ssid, obs=obs)
+        # no stuck timeout here: the user is working through the sign-in page
+        return _stamp(cur, obs)
+
     if s == State.TS_CONNECTING:
         if not obs.wifi_connected:
             return _go(State.WIFI_NEEDED, error_step="wifi dropped", obs=obs)
-        if obs.ts_up and obs.home_online and obs.jellyfin_reachable:
+        if _all_green(obs):
             return _go(State.READY, ssid=obs.active_ssid or cur.ssid, obs=obs)
+        if obs.connectivity == "portal":
+            # also how an expired portal session surfaces: READY -> link lost
+            # -> here -> PORTAL, instead of the generic error after 60 s
+            return _go(State.PORTAL, ssid=obs.active_ssid or cur.ssid, obs=obs)
         if time.time() - cur.updated > stuck_timeout:
             return _go(
                 State.ERROR, ssid=cur.ssid,
@@ -132,6 +156,8 @@ def transition(
     # TS_CONNECTING would hide the error screen after one poll.
     if s == State.ERROR:
         if obs.wifi_connected and obs.active_ssid:
+            if obs.connectivity == "portal" and not _all_green(obs):
+                return _go(State.PORTAL, ssid=obs.active_ssid, obs=obs)
             ts_failed = cur.error_step in _TS_ERROR_STEPS
             all_green = obs.ts_up and obs.home_online and obs.jellyfin_reachable
             if all_green or not ts_failed:
@@ -143,6 +169,17 @@ def transition(
         return _stamp(cur, obs)
 
     return _stamp(cur, obs)
+
+
+def _all_green(obs: Observation) -> bool:
+    return bool(obs.ts_up and obs.home_online and obs.jellyfin_reachable)
+
+
+def _online(obs: Observation) -> MachineState:
+    """WiFi just came up: straight to the portal screen when one is in the way."""
+    if obs.connectivity == "portal" and not _all_green(obs):
+        return _go(State.PORTAL, ssid=obs.active_ssid, obs=obs)
+    return _go(State.TS_CONNECTING, ssid=obs.active_ssid, obs=obs)
 
 
 _TS_ERROR_STEPS = ("tailscale not up", "home node offline", "jellyfin unreachable")
@@ -174,6 +211,7 @@ def _go(
         ap_on=bool(obs.ap_on) if obs else False,
         ts_ip=obs.ts_ip if obs else None,
         jellyfin_url=obs.jellyfin_url if obs else "",
+        connectivity=obs.connectivity if obs else "full",
     )
 
 
@@ -190,6 +228,7 @@ def _stamp(cur: MachineState, obs: Observation) -> MachineState:
         ap_on=obs.ap_on,  # fresh: pairing done -> AP off -> TV leaves QR screen
         ts_ip=obs.ts_ip,
         jellyfin_url=obs.jellyfin_url,
+        connectivity=obs.connectivity,
     )
 
 
@@ -258,7 +297,7 @@ class StateMachine:
     # -- actions driven by UI / pairing ---------------------------------
     def force_scan(self) -> None:
         self.hold_picker = False
-        if self.cur.state in (State.WIFI_NEEDED, State.ERROR):
+        if self.cur.state in (State.WIFI_NEEDED, State.ERROR, State.PORTAL):
             self.cur = _go(State.WIFI_SCAN, obs=self._last_obs())
             self._publish()
 
