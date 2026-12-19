@@ -56,9 +56,6 @@ curl -fsSL https://raw.githubusercontent.com/arcturus/piellybox/main/scripts/ins
   | sudo bash
 ```
 
-The piped form needs the repo to be public; while it is still private, install
-from a clone.
-
 | Variable | Meaning |
 |---|---|
 | `PIELLYBOX_REPO` | repo URL to download from when not run from a checkout (default `https://github.com/arcturus/piellybox`) |
