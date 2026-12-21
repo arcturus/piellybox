@@ -157,6 +157,24 @@ allowed_users=anybody
 needs_root_rights=yes
 EOF
 
+log "Chromium policies for the kiosk (no save-password / autofill / permission prompts)…"
+# A kiosk has no way to dismiss browser bubbles. Managed policies are read by
+# Chromium at start; Jellyfin keeps its own login token, so no password
+# manager is needed for the login to survive reboots.
+mkdir -p /etc/chromium/policies/managed
+cat > /etc/chromium/policies/managed/piellybox.json <<'EOF'
+{
+  "PasswordManagerEnabled": false,
+  "PasswordLeakDetectionEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "TranslateEnabled": false,
+  "DefaultNotificationsSetting": 2,
+  "DefaultGeolocationSetting": 2
+}
+EOF
+chmod 644 /etc/chromium/policies/managed/piellybox.json
+
 # ---- hardware ---------------------------------------------------------------
 COUNTRY="$(PIELLYBOX_CONFIG_DIR="$CONF" "$DEST/venv/bin/python" "$DEST/src/control_app/apconf.py" get wifi_country || true)"
 if [ -n "$COUNTRY" ]; then

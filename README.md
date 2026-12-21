@@ -65,7 +65,8 @@ curl -fsSL https://raw.githubusercontent.com/arcturus/piellybox/main/scripts/ins
 
 The installer adds the packages (Xorg + xinit, Chromium, NetworkManager,
 hostapd, dnsmasq, Tailscale, cec-utils, xdotool), the `piellybox` service user,
-the venv, a sudoers file limited to the commands the app runs, the systemd
+the venv, a sudoers file limited to the commands the app runs, Chromium
+policies that keep save-password and permission prompts off the TV, the systemd
 units (`piellybox-control`, `piellybox-kiosk`, `piellybox-watchdog`), the WiFi
 country and HDMI-CEC. Re-running it is safe: it refreshes code and units and
 keeps an existing `/etc/piellybox/config.yaml`. Then do the

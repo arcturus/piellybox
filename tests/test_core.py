@@ -650,3 +650,17 @@ esac
     assert p.returncode == 0, p.stderr
     assert "restart piellybox-control.service" in log.read_text()
     assert "no systemd service here" not in p.stdout
+
+
+def test_install_writes_valid_chromium_kiosk_policy():
+    """The managed-policy JSON is a heredoc in install.sh: it must parse, and
+    keep the prompts a kiosk cannot dismiss turned off."""
+    import json
+    import re
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "install.sh").read_text()
+    m = re.search(r"policies/managed/piellybox\.json <<'EOF'\n(.*?)\nEOF\n", src, re.S)
+    assert m, "policy heredoc not found in install.sh"
+    pol = json.loads(m.group(1))
+    assert pol["PasswordManagerEnabled"] is False
+    assert pol["AutofillAddressEnabled"] is False
+    assert pol["DefaultNotificationsSetting"] == 2
