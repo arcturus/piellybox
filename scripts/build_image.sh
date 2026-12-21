@@ -15,6 +15,7 @@
 # edited after flashing: the file is piellybox.yaml on the SD card's boot
 # partition, readable from any PC):
 #   JELLYFIN_URL   HOME_NODE   TS_AUTHKEY   WIFI_COUNTRY (2 letters)
+#   JELLYFIN_ADDRESS            IP for JELLYFIN_URL's host instead of DNS
 #   WIFI_SSID / WIFI_PASSWORD   a network to join on first boot (otherwise the
 #                               first boot needs Ethernet: it runs apt/pip)
 #   PI_USER / PI_PASSWORD       create a login user and enable SSH

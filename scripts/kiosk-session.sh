@@ -22,6 +22,11 @@ done
 BROWSER=$(command -v chromium || command -v chromium-browser) || {
   echo "kiosk: chromium not installed" >&2; exit 1; }
 
+# Optional jellyfin_address (config.yaml): reach the Jellyfin host at that IP
+# instead of resolving its name — the same pin the control app's health check
+# uses. Empty when not configured (or outside an installed box).
+RULE=$(/opt/piellybox/venv/bin/python /opt/piellybox/src/control_app/jellyfin.py chromium-rule 2>/dev/null || true)
+
 # Persistent profile (not incognito): the Jellyfin login survives reboots.
 # CDP on loopback: the control app drives pointer/keyboard through it.
 exec "$BROWSER" \
@@ -37,4 +42,5 @@ exec "$BROWSER" \
   --password-store=basic \
   --autoplay-policy=no-user-gesture-required \
   --remote-debugging-port=9222 \
+  ${RULE:+"--host-resolver-rules=$RULE"} \
   http://127.0.0.1:8080/

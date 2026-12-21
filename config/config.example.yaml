@@ -7,6 +7,13 @@ device_name: piellybox
 # Where your home Jellyfin lives on the tailnet (MagicDNS). Change me!
 jellyfin_url: http://jellyfin.home.ts.net:8096
 
+# Optional: the IP address to reach jellyfin_url's host at, instead of looking
+# the name up in DNS. For a name the box can't resolve away from home, e.g. a
+# tailnet whose split DNS sends it to a LAN-only DNS server: give the tailnet
+# IP of the machine that serves it. The URL is kept, so HTTPS still checks the
+# certificate for the real name. "" = resolve the name normally.
+jellyfin_address: ""
+
 # WiFi regulatory domain (2-letter country code) for client mode and for the
 # setup hotspot. Change me to where the box is used!
 wifi_country: US

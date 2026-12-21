@@ -37,6 +37,9 @@ class KnownNetwork:
 class Config:
     device_name: str = "piellybox"
     jellyfin_url: str = "http://jellyfin.home.ts.net:8096"
+    # optional IP address for jellyfin_url's host, used instead of DNS (see
+    # jellyfin.py). Empty = resolve the name normally.
+    jellyfin_address: str = ""
     home_node: str = "jellyfin"  # MagicDNS name of the Jellyfin node in the tailnet
     ts_auth_key: str = ""
     ts_hostname: str = "piellybox"
@@ -87,6 +90,7 @@ class Config:
         return cls(
             device_name=raw.get("device_name", "piellybox"),
             jellyfin_url=raw.get("jellyfin_url", cls().jellyfin_url),
+            jellyfin_address=str(raw.get("jellyfin_address") or "").strip(),
             home_node=ts.get("home_node", cls().home_node),
             ts_auth_key=ts.get("auth_key", ""),
             ts_hostname=ts.get("hostname", "piellybox"),
@@ -109,6 +113,7 @@ class Config:
         payload = {
             "device_name": self.device_name,
             "jellyfin_url": self.jellyfin_url,
+            "jellyfin_address": self.jellyfin_address,
             "wifi_country": self.wifi_country,
             "portal_probe_url": self.portal_probe_url,
             "tailscale": {

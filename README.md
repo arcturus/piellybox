@@ -93,7 +93,7 @@ to `dist/`. All variables are optional:
 
 | Variable | Effect |
 |---|---|
-| `JELLYFIN_URL`, `HOME_NODE`, `TS_AUTHKEY`, `WIFI_COUNTRY` | written into the image's config (`jellyfin_url`, `tailscale.home_node`, `tailscale.auth_key`, `wifi_country`) |
+| `JELLYFIN_URL`, `JELLYFIN_ADDRESS`, `HOME_NODE`, `TS_AUTHKEY`, `WIFI_COUNTRY` | written into the image's config (`jellyfin_url`, `jellyfin_address`, `tailscale.home_node`, `tailscale.auth_key`, `wifi_country`) |
 | `WIFI_SSID` / `WIFI_PASSWORD` | a WiFi network to join on first boot (also saved under `known_networks`) |
 | `PI_USER` / `PI_PASSWORD` | create a login user and enable SSH (`PI_USER` needs `PI_PASSWORD`) |
 

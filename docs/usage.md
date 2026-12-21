@@ -64,6 +64,7 @@ enables a first-boot unit. Optional settings, given as environment variables:
 | Variable | Effect |
 |---|---|
 | `JELLYFIN_URL` | sets `jellyfin_url` |
+| `JELLYFIN_ADDRESS` | sets `jellyfin_address` (an IP address; see [Jellyfin name that only resolves at home](#jellyfin-name-that-only-resolves-at-home)) |
 | `HOME_NODE` | sets `tailscale.home_node` |
 | `TS_AUTHKEY` | sets `tailscale.auth_key` |
 | `WIFI_COUNTRY` | sets `wifi_country` (2 letters) |
@@ -107,6 +108,9 @@ sudo piellybox-config set wifi_country ES
 
 - **`jellyfin_url`** — where the kiosk goes when everything is up. Can also be
   changed later from the TV (status screen → *Edit server*) without SSH.
+- **`jellyfin_address`** (optional) — only if the name in `jellyfin_url` does
+  not resolve from the box; see
+  [Jellyfin name that only resolves at home](#jellyfin-name-that-only-resolves-at-home).
 - **`home_node`** — the MagicDNS hostname of the node running Jellyfin. The app
   matches it against the peer HostName / DNSName in `tailscale status --json`;
   once that node is online and Jellyfin answers, PiellyBox hands off to
@@ -121,6 +125,31 @@ sudo piellybox-config set wifi_country ES
 
 (The control app reads the file at start; `piellybox-config set …` restarts it
 for you. All settings: [Changing settings](#changing-settings).)
+
+### Jellyfin name that only resolves at home
+
+Symptom: Tailscale is green, Jellyfin stays red, and on the Pi
+`getent hosts <jellyfin host>` prints nothing (or `curl` says *Resolving timed
+out*). Typical cause: your tailnet's split DNS sends that domain to a DNS
+server on your home LAN (e.g. `192.168.1.2`), which the box cannot reach —
+PiellyBox joins the tailnet with `--accept-routes=false`, so it does not use
+subnet routes (a travel box must not send a hotel's `192.168.1.x` into the
+tailnet).
+
+If the machine serving Jellyfin (or its reverse proxy) answers on its tailnet
+address, pin the name to that address:
+
+```bash
+sudo piellybox-config set jellyfin_address 100.x.y.z   # its IP in `tailscale status`
+```
+
+The control app's health check and the kiosk's Chromium
+(`--host-resolver-rules`) then connect to that IP for the host in
+`jellyfin_url`, without a DNS lookup; the URL is kept, so HTTPS still checks
+the certificate for the real name. Nothing else on the box (or your tailnet)
+changes. Check first from a tailnet machine that it answers there:
+`curl --resolve <host>:443:100.x.y.z https://<host>/health`. `""` turns the
+pin off. Changing the server's host from the TV (*Edit server*) clears the pin.
 
 ### First boot with a new network
 
@@ -161,14 +190,16 @@ Two ways to change a setting:
    sudo piellybox-config setup     # interactive, all the usual keys at once
    ```
 
-   `setup` asks for the Jellyfin URL, the home node name, the Tailscale auth
-   key and the WiFi country (and, if you say yes, the hotspot name/password).
+   `setup` asks for the Jellyfin URL, an optional IP address for its host
+   (`none` clears it), the home node name, the Tailscale auth key and the WiFi
+   country (and, if you say yes, the hotspot name/password).
    Enter keeps the current value, an invalid answer is asked again, and
    everything is written in one go with a single restart of the control app.
 
    | Key | `config.yaml` field | Notes |
    |---|---|---|
    | `jellyfin_url` | `jellyfin_url` | must start with `http://` or `https://` |
+   | `jellyfin_address` | `jellyfin_address` | optional IP address for the URL's host, used instead of DNS; `""` = normal DNS. Changing it also restarts the kiosk |
    | `home_node` | `tailscale.home_node` | Tailscale host name of the Jellyfin node |
    | `ts_auth_key` | `tailscale.auth_key` | one-time key; cleared after use |
    | `wifi_country` | `wifi_country` | 2-letter country code |
@@ -361,7 +392,7 @@ call the API. Only use it on networks you trust. (Deliberate for now — see
 |---|---|
 | Stuck on the status screen / error screen | Status screen → *Diagnostics*; the error screen (after 60 s) names the failing step. WiFi wrong → *Re-pick network*. Tailscale dot red but WiFi green → check the home node is up (`tailscale status` from your laptop). |
 | Banner shows but home stays offline | Home node down, or its MagicDNS name differs from `home_node`. Fix: `piellybox-config set home_node <correct-name>` — or try the URL in the banner from another device on your tailnet. |
-| Jellyfin dot red (TS online) | Server not answering `GET /health` at `jellyfin_url`. Status screen → *Edit server*, or `piellybox-config set jellyfin_url …` over SSH. |
+| Jellyfin dot red (TS online) | Server not answering `GET /health` at `jellyfin_url`. Status screen → *Edit server*, or `piellybox-config set jellyfin_url …` over SSH. If the name does not resolve on the Pi (`getent hosts <host>` is empty): [Jellyfin name that only resolves at home](#jellyfin-name-that-only-resolves-at-home). |
 | Forgot the Pi's address | It has a normal DHCP lease on whatever network it joined; check your router, or SSH via its tailnet name (`ssh <user>@<hostname>.<tailnet>`). |
 | Full reset of a bad state | `sudo systemctl restart piellybox-control` — the state machine re-observes from zero. |
 | WiFi needs a click-through page (hotel, café) | See [WiFi with a sign-in page](#wifi-with-a-sign-in-page-captive-portals): *Open sign-in page*, then fill it in with the phone remote. |
