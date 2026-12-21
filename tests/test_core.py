@@ -664,3 +664,43 @@ def test_install_writes_valid_chromium_kiosk_policy():
     assert pol["PasswordManagerEnabled"] is False
     assert pol["AutofillAddressEnabled"] is False
     assert pol["DefaultNotificationsSetting"] == 2
+
+
+def test_cdp_enter_carries_a_carriage_return(monkeypatch):
+    """Enter must carry text "\\r": that keypress is what activates a focused
+    button/link (the phone D-pad's OK) and submits a form (keyboard ⏎)."""
+    import asyncio
+    from pointer import CdpSink
+
+    s = CdpSink()
+    sent = []
+
+    async def fake_send(method, params):
+        sent.append(params)
+
+    monkeypatch.setattr(s, "_send", fake_send)
+    s._ws = object()
+    asyncio.run(s.key("Enter"))
+    assert sent[0]["type"] == "keyDown" and sent[0]["text"] == "\r"
+    assert sent[0]["code"] == "Enter" and sent[0]["windowsVirtualKeyCode"] == 13
+
+
+def test_cdp_arrow_keys_carry_codes_and_no_text(monkeypatch):
+    """D-pad arrows: Jellyfin's keyboard navigation reads key/keyCode."""
+    import asyncio
+    from pointer import CdpSink
+
+    s = CdpSink()
+    sent = []
+
+    async def fake_send(method, params):
+        sent.append(params)
+
+    monkeypatch.setattr(s, "_send", fake_send)
+    s._ws = object()
+    for k, vk in (("ArrowUp", 38), ("ArrowDown", 40), ("ArrowLeft", 37), ("ArrowRight", 39)):
+        sent.clear()
+        asyncio.run(s.key(k))
+        assert [e["type"] for e in sent] == ["keyDown", "keyUp"]
+        assert sent[0]["key"] == k and sent[0]["windowsVirtualKeyCode"] == vk
+        assert "text" not in sent[0]

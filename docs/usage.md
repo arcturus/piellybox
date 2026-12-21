@@ -373,13 +373,21 @@ http://<pi-address>:8080/remote
 - **Touchpad** — drag to move the cursor (an orange dot on the TV shows exactly
   where you're pointing), tap to click, mouse wheel or the *Scroll* button for
   scroll; *Click* / *Right* buttons click at the cursor.
+- **✚ Pad** button — swaps the touchpad for a D-pad: ▲ ▼ ◀ ▶, **OK**,
+  **Back** and **Home**, the same keys as the TV remote. Hold an arrow to
+  repeat; the phone vibrates on each press (Android). *🖱 Touch* brings the
+  touchpad back; the page remembers which one you used last. For Jellyfin,
+  set *Settings → Display → Display mode* to **TV** once: its TV layout is
+  built for arrow-key navigation.
 - **⌨ Keys** button — virtual keyboard for typing (e.g. the Jellyfin login
   form): letters, digits, a few symbols, Shift, Space, Backspace and Enter.
 - If the connection drops, the page shows an *offline* / *reconnecting* badge
   and reconnects by itself; the TV keeps working via CEC in the meantime.
 
-Phone input is injected through Chromium CDP first (`xdotool` fallback); the TV
-remote's keys go through `xdotool`. Both remotes can be used at once.
+Phone input is injected through Chromium CDP first (`xdotool` fallback): the
+D-pad's arrows, OK (Enter) and Back (Escape) included; its Home is the named
+key the TV remote sends, so it also leaves a sign-in page. The TV remote's keys
+go through `xdotool`. Both remotes can be used at once.
 
 The control app listens on all interfaces (`0.0.0.0:8080`) and has **no
 authentication**: anyone on the same network as the Pi can open the remote or
