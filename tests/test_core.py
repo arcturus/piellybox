@@ -611,3 +611,40 @@ def test_wifi_connect_reuses_saved_profile(monkeypatch):
     monkeypatch.setattr(w, "_run_priv", priv)
     assert w.connect("Home", "pw") is True
     assert calls == [("nmcli", "connection", "up", "id", "Home")]  # no delete/recreate
+
+
+def test_piellybox_config_restarts_the_app_on_a_box_with_many_units(tmp_path):
+    """Regression: `systemctl list-unit-files | grep -q` under pipefail was
+    false on a real Pi (systemctl dies of SIGPIPE once grep has matched), so
+    `set`/`setup` silently skipped the control-app restart."""
+    import os
+    import subprocess
+    repo = Path(__file__).resolve().parents[1]
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    log = tmp_path / "systemctl.log"
+    (fake / "systemctl").write_text(f"""#!/bin/sh
+echo "$*" >> {log}
+case "$1" in
+  list-unit-files)
+    echo "piellybox-control.service enabled enabled"
+    i=0; while [ $i -lt 20000 ]; do echo "other-$i.service static -"; i=$((i+1)); done ;;
+  is-active) [ "$3" = piellybox-control.service ] ;;
+esac
+""")
+    # the script falls back to `python3`: make that one the test's (has pyyaml)
+    (fake / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "config.yaml").write_text((repo / "config/config.example.yaml").read_text())
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}",
+           "PIELLYBOX_CONFIG_DIR": str(cfg)}
+    p = subprocess.run(
+        ["bash", str(repo / "scripts/piellybox-config"), "set", "home_node", "media"],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert p.returncode == 0, p.stderr
+    assert "restart piellybox-control.service" in log.read_text()
+    assert "no systemd service here" not in p.stdout
