@@ -64,7 +64,12 @@ so the Jellyfin login survives reboots), CDP on
 `src/control_app/jellyfin.py chromium-rule`). When Chromium exits, X exits and systemd
 restarts the unit. The kiosk unit `Wants=` (not `Requires=`) the control unit,
 so restarting the control app does not kill the kiosk. `install.sh` writes
-`/etc/X11/Xwrapper.config` so the service may start the X server. Before
+`/etc/X11/Xwrapper.config` so the service may start the X server, and
+`/etc/chromium/policies/managed/piellybox.json`: Chromium managed policies that
+turn off what a kiosk cannot dismiss — the save-password bubble and leak
+warnings, address/card autofill, translate, and notification/location
+permission prompts (Jellyfin keeps its own login token, so it needs no
+password manager). Before
 starting X the unit runs `chvt 7` as root: systemd-logind only gives the
 graphics devices to the session on the active console, and at boot that is
 tty1, so without it Xorg gets "paused" devices, finds no screen and exits in a
