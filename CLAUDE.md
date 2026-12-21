@@ -30,7 +30,9 @@ bash dev/dev.sh pdf      # regenerate docs/PiellyBox-README.pdf after editing RE
     `connectivity.py` (captive-portal probe), `input_bridge.py` (CEC →
     xdotool), `pointer.py` (phone remote → CDP, xdotool fallback;
     `CdpSink.navigate` drives the kiosk tab), `apconf.py` (renders
-    hostapd/dnsmasq config from `config.yaml`), `config.py`, `shim.py` (dev fakes).
+    hostapd/dnsmasq config from `config.yaml`), `jellyfin.py` (health check +
+    Chromium rule for the optional `jellyfin_address` pin), `config.py`,
+    `shim.py` (dev fakes).
   - `static/` — `index.html` (TV SPA), `remote.html` (phone), `pair.html`.
 - `scripts/install.sh` — the **only** install procedure (checkout, piped, or
   run by the flashable image's first boot via `build_image.sh` + `lib/`).

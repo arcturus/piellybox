@@ -58,8 +58,10 @@ turns off screen blanking, reads the screen size with `xrandr` (falling back to
 1920×1080) so Chromium can fill the screen without a window manager, waits up
 to 60 s for the control app, then `exec`s Chromium with `--kiosk`, a
 **persistent profile** (`--user-data-dir=$HOME/.chromium-kiosk`, not incognito,
-so the Jellyfin login survives reboots) and CDP on
-`--remote-debugging-port=9222`. When Chromium exits, X exits and systemd
+so the Jellyfin login survives reboots), CDP on
+`--remote-debugging-port=9222` and, when `jellyfin_address` is set,
+`--host-resolver-rules="MAP <jellyfin host> <address>"` (from
+`src/control_app/jellyfin.py chromium-rule`). When Chromium exits, X exits and systemd
 restarts the unit. The kiosk unit `Wants=` (not `Requires=`) the control unit,
 so restarting the control app does not kill the kiosk. `install.sh` writes
 `/etc/X11/Xwrapper.config` so the service may start the X server. Before
@@ -97,7 +99,9 @@ Transitions are driven by a background poller (every 3s):
 - Tailscale online? `tailscale status --json` → `Self.Online`, then the home
   node is matched against each online peer's HostName / DNSName.
 - Jellyfin reachable? HTTP GET of `<jellyfin_url>/health` (only checked once
-  the home node is online).
+  the home node is online). With `jellyfin_address` set (`jellyfin.py`), the
+  request connects to that IP instead of resolving the URL's host; Host header
+  and TLS SNI/certificate check still use the host name.
 - Captive portal? one HTTP probe of `portal_probe_url` (see
   [Captive portals](#captive-portals)); the result travels in the observation
   as `connectivity` (`full` / `portal` / `limited` / `none`).
@@ -278,6 +282,7 @@ drift apart.
 ```yaml
 device_name: piellybox
 jellyfin_url: http://jellyfin.home.ts.net:8096
+jellyfin_address: ""      # optional IP for jellyfin_url's host instead of DNS
 wifi_country: US
 portal_probe_url: http://connectivitycheck.gstatic.com/generate_204   # "" = off
 tailscale:
@@ -297,6 +302,7 @@ known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 |---|---|
 | `device_name` | control app: stored and exposed via `/api/config` only |
 | `jellyfin_url` | control app: `/health` check, the banner, and the URL the SPA navigates to when `ready` |
+| `jellyfin_address` | control app: where the `/health` check connects for the URL's host; `kiosk-session.sh` (Chromium `--host-resolver-rules`, read at kiosk start). Empty = DNS. For names only a home-LAN DNS server can resolve (the box does not accept subnet routes). Cleared when *Edit server* changes the URL's host |
 | `wifi_country` | `apconf.py` (`country_code` in the generated hostapd config); `install.sh` and `piellybox-config set wifi_country` (set the system WiFi regulatory domain) |
 | `portal_probe_url` | control app: captive-portal probe (`connectivity.py`) and the URL the kiosk opens to reach the sign-in page; plain `http://` only, empty = detection off |
 | `tailscale.auth_key` | control app → `tailscale up --auth-key=…`, then cleared from the file |
@@ -311,9 +317,10 @@ known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 
 Who writes it: `install.sh` (creates it from the example, or from
 `PIELLYBOX_CONFIG`, only if it does not exist), `scripts/piellybox-config`
-(`show` / `set` for `jellyfin_url`, `home_node`, `ts_auth_key`,
-`wifi_country`, `ap_ssid`, `ap_passphrase`, `portal_probe_url`; atomic write, then restarts the
-control app), the control app itself (atomic rewrite when a network is paired,
+(`show` / `set` for `jellyfin_url`, `jellyfin_address`, `home_node`,
+`ts_auth_key`, `wifi_country`, `ap_ssid`, `ap_passphrase`, `portal_probe_url`;
+atomic write, then restarts the control app, and the kiosk when
+`jellyfin_address` changes), the control app itself (atomic rewrite when a network is paired,
 the auth key is used, or the server is edited from the TV), and for the
 flashable image `scripts/lib/preseed.py` (writes `piellybox.yaml` on the boot
 partition, which the first boot passes to `install.sh`).

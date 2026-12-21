@@ -4,6 +4,7 @@
 #   sudo piellybox-config show
 #   sudo piellybox-config setup            (asks for everything, one question each)
 #   sudo piellybox-config set jellyfin_url http://100.64.0.7:8096
+#   sudo piellybox-config set jellyfin_address 100.64.0.7     ("" = normal DNS)
 #   sudo piellybox-config set home_node media-server
 #   sudo piellybox-config set ts_auth_key tskey-auth-…
 #   sudo piellybox-config set wifi_country ES
@@ -13,13 +14,14 @@
 #                                        ("" = captive-portal detection off)
 #
 # Edits config.yaml (PIELLYBOX_CONFIG_DIR, default /etc/piellybox) — the single
-# source of truth — and restarts the control service so it picks the values up.
-# Hotspot settings apply the next time the hotspot starts.
+# source of truth — and restarts the control service so it picks the values up
+# (and the kiosk, when the Jellyfin address pin changes: Chromium reads it at
+# start). Hotspot settings apply the next time the hotspot starts.
 set -euo pipefail
 
 CFG_DIR="${PIELLYBOX_CONFIG_DIR:-/etc/piellybox}"
 SVC="piellybox-control.service"   # on the Pi; dev VM uses piellybox-dev-gui
-KEYS="jellyfin_url | home_node | ts_auth_key | wifi_country | ap_ssid | ap_passphrase | portal_probe_url"
+KEYS="jellyfin_url | jellyfin_address | home_node | ts_auth_key | wifi_country | ap_ssid | ap_passphrase | portal_probe_url"
 
 # run python from the project venv when present (has pyyaml), else system python3
 PY=python3
@@ -38,6 +40,7 @@ raw = (yaml.safe_load(open(p)) if os.path.exists(p) else {}) or {}
 # key -> (section or None, yaml key, default)
 WHERE = {
     "jellyfin_url": (None, "jellyfin_url", "http://jellyfin.home.ts.net:8096"),
+    "jellyfin_address": (None, "jellyfin_address", ""),
     "wifi_country": (None, "wifi_country", "US"),
     "home_node": ("tailscale", "home_node", "jellyfin"),
     "ts_auth_key": ("tailscale", "auth_key", ""),
@@ -67,6 +70,14 @@ def clean(key, val):
         val = val.rstrip("/")
         if not val.startswith(("http://", "https://")):
             sys.exit("jellyfin_url must start with http:// or https://")
+    elif key == "jellyfin_address" and val:
+        import ipaddress
+        val = val.strip()
+        try:
+            ipaddress.ip_address(val)
+        except ValueError:
+            sys.exit("jellyfin_address must be an IP address (e.g. 100.64.0.7), or \"\" "
+                     "to resolve the Jellyfin host name normally")
     elif key == "wifi_country":
         val = val.upper()
         if not (len(val) == 2 and val.isalpha()):
@@ -90,6 +101,7 @@ def clean(key, val):
 
 if mode == "show":
     print(f"jellyfin_url  : {get('jellyfin_url')}")
+    print(f"jellyfin_address: {get('jellyfin_address') or '(none: normal DNS)'}")
     print(f"home_node     : {get('home_node')}   (Tailscale host name of the Jellyfin node)")
     print(f"ts_hostname   : {(raw.get('tailscale') or {}).get('hostname', 'piellybox')}   (this device's tailnet name)")
     print(f"ts_auth_key   : {'set (used on next connect)' if get('ts_auth_key') else 'not set'}")
@@ -133,9 +145,13 @@ else:
 EOF
 )
 
-# After a write: push wifi_country to the system, restart the control app once.
+# After a write: push wifi_country to the system, restart the control app once
+# (and the kiosk when the Jellyfin pin changed). Arguments: the changed keys.
 apply_changes() {
-  if [ "${1:-}" = regdom ]; then
+  local changed=" $* " kiosk=""
+  case "$changed" in *" jellyfin_address "*) kiosk=1 ;; esac
+  case "$changed" in *" jellyfin_url "*) [ -z "$(cfg get jellyfin_address)" ] || kiosk=1 ;; esac
+  if [[ "$changed" == *" wifi_country "* ]]; then
     # config.yaml is the source; push it to the system regulatory domain too
     cc="$(cfg get wifi_country)"
     if command -v raspi-config >/dev/null; then raspi-config nonint do_wifi_country "$cc" || true
@@ -152,6 +168,10 @@ apply_changes() {
         systemctl restart "$s" || true
       fi
     done
+    if [ -n "$kiosk" ] && systemctl is-active --quiet piellybox-kiosk.service; then
+      echo "restarting piellybox-kiosk.service (Chromium reads the Jellyfin address at start) …"
+      systemctl restart piellybox-kiosk.service || true
+    fi
   else
     echo "(no systemd service here — restart the app manually)"
   fi
@@ -187,13 +207,23 @@ case "$cmd" in
     key="${2:?usage: piellybox-config set <$KEYS> <value>}"
     [ $# -ge 3 ] || { echo "missing value for $key" >&2; exit 1; }
     cfg set "$key" "$3"
-    if [ "$key" = wifi_country ]; then apply_changes regdom; else apply_changes; fi
+    apply_changes "$key"
     ;;
   setup)
     [ -t 0 ] || { echo "setup is interactive — run it in a terminal (or use 'set')" >&2; exit 1; }
     echo "PiellyBox setup — press Enter to keep the value in [brackets]."
     echo
     ask jellyfin_url "Jellyfin URL (e.g. http://jellyfin.<tailnet>.ts.net:8096)"
+    cur_addr="$(cfg get jellyfin_address)"
+    while true; do
+      read -r -p "IP address for the Jellyfin host — only if its name doesn't resolve away from home; 'none' to clear [${cur_addr:-none}]: " ans || ans=""
+      [ -n "$ans" ] || break
+      [ "$ans" = none ] && ans=""
+      if val="$(cfg check jellyfin_address "$ans")"; then
+        [ "$val" = "$cur_addr" ] || CHANGES+=(jellyfin_address "$val")
+        break
+      fi
+    done
     ask home_node    "Tailscale name of the Jellyfin machine"
     ask ts_auth_key  "Tailscale auth key (tskey-auth-…, used once)" secret
     ask wifi_country "WiFi country (2-letter code, e.g. ES)"
@@ -215,7 +245,8 @@ case "$cmd" in
     echo
     if [ ${#CHANGES[@]} -eq 0 ]; then echo "nothing changed"; exit 0; fi
     cfg set "${CHANGES[@]}"
-    case " ${CHANGES[*]} " in *" wifi_country "*) apply_changes regdom ;; *) apply_changes ;; esac
+    keys=(); for ((i = 0; i < ${#CHANGES[@]}; i += 2)); do keys+=("${CHANGES[i]}"); done
+    apply_changes "${keys[@]}"
     ;;
   *)
     echo "usage: piellybox-config show | setup | set <$KEYS> <value>" >&2

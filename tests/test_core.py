@@ -586,7 +586,8 @@ def test_image_preseed_writes_loadable_config(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location("preseed", root / "scripts" / "lib" / "preseed.py")
     preseed = importlib.util.module_from_spec(spec); spec.loader.exec_module(preseed)
-    for k, v in dict(JELLYFIN_URL="http://media:8096/", HOME_NODE="media",
+    for k, v in dict(JELLYFIN_URL="http://media:8096/", JELLYFIN_ADDRESS="100.64.0.7",
+                     HOME_NODE="media",
                      TS_AUTHKEY="tskey-abc", WIFI_COUNTRY="es",
                      WIFI_SSID='My "Net": 5G', WIFI_PASSWORD="p@ss: #1").items():
         monkeypatch.setenv(k, v)
@@ -596,6 +597,7 @@ def test_image_preseed_writes_loadable_config(tmp_path, monkeypatch):
     c = C.Config.load()
     assert (c.jellyfin_url, c.home_node, c.ts_auth_key, c.wifi_country) == \
         ("http://media:8096", "media", "tskey-abc", "ES")
+    assert c.jellyfin_address == "100.64.0.7"
     assert c.known_networks['My "Net": 5G'].password == "p@ss: #1"
     assert 'psk=p@ss: #1' in preseed.render_nm_keyfile()
 

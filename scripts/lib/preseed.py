@@ -4,7 +4,7 @@
   preseed.py config <example.yaml> <out.yaml>   example + env overrides
   preseed.py wifi   <out.nmconnection>          NetworkManager keyfile
 
-Environment: JELLYFIN_URL HOME_NODE TS_AUTHKEY WIFI_COUNTRY WIFI_SSID WIFI_PASSWORD
+Environment: JELLYFIN_URL JELLYFIN_ADDRESS HOME_NODE TS_AUTHKEY WIFI_COUNTRY WIFI_SSID WIFI_PASSWORD
 """
 import json
 import os
@@ -32,6 +32,14 @@ def render_config(example: str) -> str:
 
     if _oneline("JELLYFIN_URL"):
         setkey(r"^(jellyfin_url: ).*$", _oneline("JELLYFIN_URL").rstrip("/"))
+    if _oneline("JELLYFIN_ADDRESS"):
+        import ipaddress
+        addr = _oneline("JELLYFIN_ADDRESS").strip()
+        try:
+            ipaddress.ip_address(addr)
+        except ValueError:
+            sys.exit(f"JELLYFIN_ADDRESS must be an IP address, got {addr!r}")
+        setkey(r"^(jellyfin_address: ).*$", addr)
     if _oneline("HOME_NODE"):
         setkey(r"^(  home_node: ).*$", _oneline("HOME_NODE"))
     if _oneline("TS_AUTHKEY"):

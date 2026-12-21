@@ -23,7 +23,6 @@ import os
 import socket
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -36,6 +35,7 @@ from state import StateMachine, Observation, State, MachineState
 from tailscale import TailscaleManager
 from wifi import WifiManager
 import input_bridge
+import jellyfin
 from pointer import PointerRouter, CDP_KEYS as _CDP_KEYS
 
 STATIC = Path(__file__).parent / "static"
@@ -54,14 +54,9 @@ def home_node() -> str:
 
 
 def _jellyfin_reachable(url: str) -> bool:
-    # Jellyfin's liveness endpoint is /health (200 "Healthy"); GET, because
-    # not every reverse proxy in front of it answers HEAD.
-    try:
-        req = urllib.request.Request(url.rstrip("/") + "/health", method="GET")
-        with urllib.request.urlopen(req, timeout=3) as r:
-            return 200 <= r.status < 400
-    except Exception:
-        return False
+    # Jellyfin's liveness endpoint is /health (200 "Healthy"), reached at the
+    # pinned jellyfin_address when one is configured.
+    return jellyfin.reachable(url, cfg.jellyfin_address)
 
 
 # last captive-portal probe: (ssid, monotonic time, result)
@@ -644,6 +639,7 @@ class ConfigPayload(BaseModel):
 async def api_get_config() -> dict:
     return {
         "jellyfin_url": cfg.jellyfin_url,
+        "jellyfin_address": cfg.jellyfin_address,
         "device_name": cfg.device_name,
         "home_node": cfg.home_node,
         "ts_hostname": cfg.ts_hostname,
@@ -665,7 +661,13 @@ def _remote_url() -> str | None:
 @app.put("/api/config")
 async def api_put_config(p: ConfigPayload) -> dict:
     if p.jellyfin_url is not None:
-        cfg.jellyfin_url = p.jellyfin_url.rstrip("/")
+        new = p.jellyfin_url.rstrip("/")
+        if urllib.parse.urlsplit(new).hostname != urllib.parse.urlsplit(cfg.jellyfin_url).hostname:
+            # the pinned address belonged to the old host: don't send the new
+            # one there (the kiosk's Chromium keeps the old, now unused, rule
+            # until it restarts — harmless)
+            cfg.jellyfin_address = ""
+        cfg.jellyfin_url = new
     if p.device_name is not None:
         cfg.device_name = p.device_name
     if p.home_node is not None and p.home_node.strip():

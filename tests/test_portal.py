@@ -1224,3 +1224,21 @@ def test_dev_portal_accept_and_expire(portal_pages):
     assert "You are connected" in html and not shim.portal_pending()
     r = asyncio.run(routes[("/dev/portal/expire", "POST")]())
     assert json.loads(r.body) == {"ok": True, "pending": True} and shim.portal_pending()
+
+
+# ---------------------------------------------------------------------------
+# jellyfin_address and Edit server
+# ---------------------------------------------------------------------------
+def test_edit_server_keeps_the_pin_for_the_same_host(A):
+    A.cfg.jellyfin_url = "https://jellyfin.lab.example"
+    A.cfg.jellyfin_address = "100.117.0.26"
+    asyncio.run(A.api_put_config(A.ConfigPayload(jellyfin_url="https://jellyfin.lab.example/")))
+    assert A.cfg.jellyfin_address == "100.117.0.26"
+
+
+def test_edit_server_drops_the_pin_when_the_host_changes(A):
+    A.cfg.jellyfin_url = "https://jellyfin.lab.example"
+    A.cfg.jellyfin_address = "100.117.0.26"
+    asyncio.run(A.api_put_config(A.ConfigPayload(jellyfin_url="http://media.example:8096")))
+    assert (A.cfg.jellyfin_url, A.cfg.jellyfin_address) == ("http://media.example:8096", "")
+
