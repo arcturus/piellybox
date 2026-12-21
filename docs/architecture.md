@@ -62,8 +62,12 @@ so the Jellyfin login survives reboots) and CDP on
 `--remote-debugging-port=9222`. When Chromium exits, X exits and systemd
 restarts the unit. The kiosk unit `Wants=` (not `Requires=`) the control unit,
 so restarting the control app does not kill the kiosk. `install.sh` writes
-`/etc/X11/Xwrapper.config` so the service may start the X server. Not yet
-verified on hardware.
+`/etc/X11/Xwrapper.config` so the service may start the X server. Before
+starting X the unit runs `chvt 7` as root: systemd-logind only gives the
+graphics devices to the session on the active console, and at boot that is
+tty1, so without it Xorg gets "paused" devices, finds no screen and exits in a
+loop. This start-up has run on a Pi 4 (Raspberry Pi OS Lite 64-bit, trixie)
+installed with `install.sh`, with the TV on HDMI0.
 
 ## State machine (`state.py`)
 

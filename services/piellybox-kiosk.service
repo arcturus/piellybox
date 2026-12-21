@@ -21,6 +21,10 @@ UtmpIdentifier=tty7
 UtmpMode=user
 Environment=XDG_SESSION_TYPE=x11
 WorkingDirectory=/opt/piellybox
+# Bring tty7 to the foreground first (as root: the "+"). systemd-logind only
+# hands the DRM devices to the session on the active VT; at boot that is tty1,
+# so without this Xorg gets paused fds, finds no screen and exits in a loop.
+ExecStartPre=+/usr/bin/chvt 7
 ExecStart=/usr/bin/xinit /opt/piellybox/scripts/kiosk-session.sh -- :0 vt7 -nolisten tcp -nocursor
 Restart=always
 RestartSec=3

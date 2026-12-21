@@ -293,8 +293,10 @@ Current behaviour, stated plainly, and what would change it:
   `piellyboxsetup` unless you change `setup_ap.passphrase` in `config.yaml`
   (`sudo piellybox-config set ap_passphrase …`). *Future:* a per-device
   passphrase.
-- **Not yet verified on real hardware.** The CEC key mapping
-  ([`hw/cec.md`](hw/cec.md)) and the whole Pi install path (`install.sh`, the
-  flashable image and its first boot, the bare-X kiosk, the production units,
-  the hotspot) have not been run on a real Pi yet. The dev VM does not
+- **Barely verified on real hardware.** On a Pi 4 with Raspberry Pi OS Lite
+  (64-bit, trixie), `install.sh` from a checkout completes, and the control
+  app and the bare-X kiosk start and show the PiellyBox screens on the TV.
+  Not yet run on a real Pi: the CEC key mapping ([`hw/cec.md`](hw/cec.md)),
+  the flashable image and its first boot, the piped install, the setup
+  hotspot, Tailscale/Jellyfin end to end, and playback. The dev VM does not
   exercise `install.sh` or the production units.
