@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>PiellyBox Remote</title>
 <style>
   :root{color-scheme:dark;--bg:#0d0f14;--fg:#e8e6df;--mut:#8a8f9c;--acc:#ffb347;--ok:#5ad17b;--bad:#ff6b6b;--line:#23262e}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,Segoe UI,Roboto,sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden;user-select:none}
+  body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,Segoe UI,Roboto,sans-serif;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden;user-select:none}
   header{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:13px}
   header b{color:var(--acc)}
   #conn{font-size:12px;color:var(--mut)}
@@ -19,12 +19,14 @@
   #pad{flex:1;position:relative;background:#08090c;border-bottom:1px solid var(--line);touch-action:none;cursor:crosshair}
   #cursor{position:absolute;width:14px;height:14px;border-radius:50%;background:var(--acc);box-shadow:0 0 6px rgba(255,179,71,.8);transform:translate(-50%,-50%);pointer-events:none;left:50%;top:50%}
   #hint{position:absolute;bottom:8px;width:100%;text-align:center;font-size:11px;color:var(--mut);pointer-events:none}
-  .dock{display:flex;gap:8px;padding:10px 14px;background:var(--bg)}
+  /* 100dvh above, not just 100vh: on mobile Chrome 100vh is the height with the
+     address bar hidden, which pushed this dock below the visible screen */
+  .dock{display:flex;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:var(--bg)}
   button{flex:1;border:1px solid var(--line);background:#151821;color:var(--fg);border-radius:10px;padding:12px 6px;font-size:15px;cursor:pointer}
   button:active{background:#1e2230}
   #rbtn,#sbtn,#hbtn{color:var(--mut)}
   /* virtual keyboard */
-  #kb{position:fixed;left:0;right:0;bottom:64px;background:#10131a;border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom));display:none;z-index:50}
+  #kb{position:fixed;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));background:#10131a;border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom));display:none;z-index:50}
   #kb.open{display:block}
   .krow{display:flex;gap:4px;margin-bottom:5px}
   .krow:last-child{margin-bottom:0}
