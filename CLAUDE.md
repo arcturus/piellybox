@@ -49,8 +49,9 @@ bash dev/dev.sh pdf      # regenerate docs/PiellyBox-README.pdf after editing RE
   unprivileged `piellybox` user runs with `sudo -n` must also be allowed in
   the sudoers file `install.sh` writes — keep that list minimal.
 - **Docs state current behaviour plainly**, including what is not done or not
-  verified. Nothing has run on real Pi hardware yet (CEC mapping, install,
-  image, kiosk, hotspot), and captive portals were only tested against the
+  verified. On a real Pi 4 only `install.sh` from a checkout and the kiosk
+  start-up have run so far (not CEC, the image, the hotspot, Tailscale /
+  Jellyfin end to end); captive portals were only tested against the
   simulated one. Don't claim otherwise; update README "Future work / not
   implemented" when that changes.
 - Keep README, `docs/*.md` and code comments in step with the code in the

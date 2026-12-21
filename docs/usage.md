@@ -390,7 +390,8 @@ hotspot passphrase) — it is `chmod 600`; don't commit or paste it anywhere.
 The screens, the pairing page and the phone remote also run in the QEMU dev
 VM, but there the app runs with fake WiFi/Tailscale and the installer, the
 systemd units (including the bare-X kiosk session) and the hotspot are not
-exercised — the whole Pi install path is not yet verified on hardware.
+exercised. On a real Pi 4 only the install from a checkout and the kiosk
+start-up have run so far.
 Hardware-only pieces are
 HDMI-CEC with a *real* TV remote (not yet verified; key names can vary by
 brand — see `hw/cec.md`), and Jellyfin video-decode performance. WiFi

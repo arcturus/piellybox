@@ -314,8 +314,8 @@ unit tests.
 Software parity is the goal, but these stay Pi-only: `scripts/install.sh`
 (whether run from a checkout, piped, or on the first boot of a
 `scripts/build_image.sh` image), the production systemd units including the
-bare-X kiosk session and the generated-config hotspot — **none of which has
-been verified on real hardware yet** — real HDMI-CEC remote keys (watch `cec-client -d 8`,
+bare-X kiosk session and the generated-config hotspot — **on a real Pi 4 only
+`install.sh` from a checkout and the kiosk start-up have run so far** — real HDMI-CEC remote keys (watch `cec-client -d 8`,
 extend `CEC_NAME_MAP` in `input_bridge.py` — not yet verified on hardware),
 Jellyfin playback performance, and client↔AP switching on the Pi's WiFi chip.
 The simulated CEC pipeline (`dev/fake-cec.py`) runs the real pump and inject
