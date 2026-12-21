@@ -25,6 +25,16 @@
   button{flex:1;border:1px solid var(--line);background:#151821;color:var(--fg);border-radius:10px;padding:12px 6px;font-size:15px;cursor:pointer}
   button:active{background:#1e2230}
   #rbtn,#sbtn,#hbtn{color:var(--mut)}
+  /* D-pad: replaces the touchpad while open (same flex slot) */
+  #dpad{flex:1;display:none;flex-direction:column;justify-content:center;align-items:center;gap:18px;padding:14px;background:#08090c;border-bottom:1px solid var(--line);touch-action:none}
+  body.dpad #pad,body.dpad #lbtn,body.dpad #rbtn,body.dpad #sbtn{display:none} body.dpad #dpad{display:flex}
+  .dgrid{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);gap:10px;width:min(78vw,46dvh,340px);aspect-ratio:1}
+  .dgrid button,.drow button{flex:none;border:1px solid var(--line);background:#151821;color:var(--fg);border-radius:16px;font-size:28px;padding:0;display:flex;align-items:center;justify-content:center;touch-action:none}
+  .dgrid button.on,.drow button.on{background:#2a3040;border-color:var(--acc)}
+  #dup{grid-area:1/2} #dleft{grid-area:2/1} #dok{grid-area:2/2;border-radius:50%;background:#1e2433;font-size:20px;font-weight:700;color:var(--acc)} #dright{grid-area:2/3} #ddown{grid-area:3/2}
+  .drow{display:flex;gap:10px;width:min(78vw,46dvh,340px)}
+  .drow button{flex:1;font-size:16px;padding:14px 6px}
+  #pbtn2.on{background:var(--acc);color:#1a1208;border-color:var(--acc)}
   /* virtual keyboard */
   #kb{position:fixed;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));background:#10131a;border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom));display:none;z-index:50}
   #kb.open{display:block}
@@ -41,10 +51,24 @@
 <header><b>PiellyBox Remote</b><span id="conn">connecting…</span></header>
 <div id="statebar"><span>⚠ <span id="statetext"></span></span><a id="conf" href="#">Configure</a><button id="pbtn" type="button"></button></div>
 <div id="pad"><div id="cursor"></div><div id="hint">drag = move &nbsp;·&nbsp; tap/click = click &nbsp;·&nbsp; wheel/scroll = scroll</div></div>
+<div id="dpad">
+  <div class="dgrid">
+    <button id="dup" data-key="ArrowUp" aria-label="up">▲</button>
+    <button id="dleft" data-key="ArrowLeft" aria-label="left">◀</button>
+    <button id="dok" data-key="Enter" aria-label="OK">OK</button>
+    <button id="dright" data-key="ArrowRight" aria-label="right">▶</button>
+    <button id="ddown" data-key="ArrowDown" aria-label="down">▼</button>
+  </div>
+  <div class="drow">
+    <button data-key="Escape" aria-label="back">↩ Back</button>
+    <button data-key="home" aria-label="home">⌂ Home</button>
+  </div>
+</div>
 <div class="dock">
   <button id="lbtn" title="left click at cursor">🖱 Click</button>
   <button id="rbtn" title="right click at cursor">Right</button>
   <button id="sbtn" title="scroll page down">⬇ Scroll</button>
+  <button id="pbtn2" title="arrow keys instead of the touchpad">✚ Pad</button>
   <button id="kbtn" title="toggle virtual keyboard">⌨ Keys</button>
 </div>
 <div id="kb"></div>
@@ -120,6 +144,36 @@ pad.addEventListener('wheel',e=>{
 document.getElementById('lbtn').onclick=()=>send({type:'click',button:'left'});
 document.getElementById('rbtn').onclick=()=>send({type:'click',button:'right'});
 document.getElementById('sbtn').onclick=()=>send({type:'wheel',dy:360});
+
+// ---- D-pad -----------------------------------------------------------------
+// Arrow keys / OK / Back for menus (Jellyfin is built for them). Arrows, OK
+// (Enter) and Back (Escape: what the TV remote's Back sends) go to the page
+// through CDP like typed keys; Home is the named key the TV remote sends, so
+// the app can use it (e.g. leaving a hotel sign-in page). Holding an arrow
+// repeats. ✚ Pad swaps it with the touchpad; the choice is remembered.
+const REPEAT_DELAY=400, REPEAT_EVERY=120;
+const buzz=()=>{ try{ navigator.vibrate&&navigator.vibrate(12); }catch(_){} };
+document.querySelectorAll('#dpad button[data-key]').forEach(b=>{
+  const key=b.dataset.key, repeats=key.startsWith('Arrow');
+  let delayT=null, everyT=null;
+  const fire=()=>{ send({type:'key',key}); buzz(); };
+  const stop=()=>{ clearTimeout(delayT); clearInterval(everyT); delayT=everyT=null; b.classList.remove('on'); };
+  b.addEventListener('pointerdown',e=>{
+    e.preventDefault(); stop(); b.classList.add('on'); fire();
+    if(repeats) delayT=setTimeout(()=>{ everyT=setInterval(fire,REPEAT_EVERY); },REPEAT_DELAY);
+  });
+  ['pointerup','pointercancel','pointerleave'].forEach(ev=>b.addEventListener(ev,stop));
+  b.addEventListener('contextmenu',e=>e.preventDefault());   // long-press menu
+});
+const pbtn2=document.getElementById('pbtn2');
+function setDpad(on){
+  document.body.classList.toggle('dpad',on);
+  pbtn2.classList.toggle('on',on);
+  pbtn2.textContent=on?'🖱 Touch':'✚ Pad';
+  try{ localStorage.setItem('piellybox.dpad',on?'1':''); }catch(_){}
+}
+pbtn2.onclick=()=>setDpad(!document.body.classList.contains('dpad'));
+try{ if(localStorage.getItem('piellybox.dpad')) setDpad(true); }catch(_){}
 
 // ---- virtual keyboard ------------------------------------------------------
 // Types into whatever field has focus on the TV (e.g. Jellyfin login form).

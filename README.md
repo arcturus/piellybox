@@ -191,6 +191,12 @@ tap/click, scroll, plus a virtual keyboard for typing. The control app listens o
 can drive the box.
 ![remote](docs/screenshots/remote.png)
 
+**Phone D-pad** — *✚ Pad* on the remote swaps the touchpad for arrows, OK, Back
+and Home (the TV remote's keys; hold an arrow to repeat) — the quick way around
+Jellyfin, best with Jellyfin's *Display mode* set to **TV**. Captured in the dev
+environment before any WiFi is set up, hence the banner.
+<img src="docs/screenshots/remote-dpad.png" alt="phone remote D-pad" width="300">
+
 **Kiosk** — where you end up: Jellyfin fullscreen in Chromium. The kiosk uses a
 persistent Chromium profile (not incognito), so the Jellyfin login survives
 reboots.

@@ -227,6 +227,10 @@ class CdpSink:
         if self._ws is None and not await self.connect():
             return False
         self._mods = set(mods)
+        if key == "Enter" and not text:
+            # without the "\r" char Chromium fires keydown but never the
+            # keypress that activates a focused button/link or submits a form
+            text = "\r"
         code, vk = self._key_code(key)
         base: dict = {"type": "keyDown", "key": key, "code": code,
                       "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk,
