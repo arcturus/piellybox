@@ -96,7 +96,7 @@ def test_ap_mode_state_tracking():
 # CEC key parsing
 # ---------------------------------------------------------------------------
 def test_cec_parse_traffic_frames_from_a_real_tv():
-    # verbatim from `cec-client -t p -d 8` on a Pi 4 + Samsung TV: the TV (0)
+    # verbatim from `cec-client -t p -d 8` on a Pi 4 + a real TV: the TV (0)
     # sends User Control Pressed (0x44) / Released (0x45) to us (4)
     p = CECBackend.parse_line
     assert p("TRAFFIC: [           27457]\t>> 04:44:01") == KeyEvent("up", True)
@@ -153,11 +153,15 @@ def test_cec_client_is_started_as_a_playback_device(monkeypatch):
     import input_bridge
     seen = {}
 
+    import io
     b = CECBackend()
 
     class P:
         def __init__(self, cmd, **kw):
             seen["cmd"] = cmd
+            seen["stdin"] = kw.get("stdin")
+            self.stdin = io.StringIO()
+            seen["proc"] = self
             self.stdout = iter(())
             b._stopping.set()   # one spawn, then stop instead of respawning
 
@@ -165,6 +169,26 @@ def test_cec_client_is_started_as_a_playback_device(monkeypatch):
     monkeypatch.setattr(input_bridge.subprocess, "Popen", P)
     b._pump(lambda ev: None)
     assert seen["cmd"] == ["cec-client", "-t", "p", "-o", "PiellyBox", "-d", "8"]
+    # stdin stays a pipe, and the first command claims the active source:
+    # TVs only forward remote keys to the active source (seen on a real TV)
+    assert seen["stdin"] == input_bridge.subprocess.PIPE
+    assert seen["proc"].stdin.getvalue() == "as\n"
+
+
+def test_cec_send_is_safe_when_cec_client_is_gone():
+    b = CECBackend()
+    assert b.send("as") is False          # never started
+
+    class Dead:
+        class stdin:
+            @staticmethod
+            def write(_):
+                raise BrokenPipeError
+            @staticmethod
+            def flush():
+                pass
+    b._proc = Dead()
+    assert b.send("as") is False
 
 def test_cec_backend_pumps_on_a_thread_and_stops():
     import sys as _sys, time as _t

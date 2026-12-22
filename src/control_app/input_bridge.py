@@ -20,7 +20,7 @@ from typing import Callable, Protocol
 log = logging.getLogger("piellybox.input")
 
 # What the box sees from `cec-client -d 8` (log level 8 = TRAFFIC only): raw
-# CEC frames, e.g. on a Samsung TV (verified on hardware):
+# CEC frames, e.g. from a real TV (captured on hardware, see hw/cec.md):
 #     TRAFFIC: [   27457]	>> 04:44:01      TV (0) -> us (4): key pressed, Up
 #     TRAFFIC: [   27732]	>> 04:45         key released
 # ">>" = received; byte 1 = source/destination nibbles; byte 2 = opcode
@@ -43,7 +43,7 @@ class KeyEvent:
 
 # CEC UI command codes (HDMI-CEC spec, "User Control Pressed" operand) ->
 # normalized names. Which of these a TV actually forwards varies by brand;
-# up/down/left/right/select are verified on a Samsung TV (hw/cec.md).
+# the arrow and select frames are captured from a real TV (hw/cec.md).
 CEC_UI_COMMANDS: dict[int, str] = {
     0x00: "select",
     0x01: "up",
@@ -186,7 +186,8 @@ class CECBackend:
         # readable name for the TV's device list, and log level 8 = TRAFFIC,
         # where the key frames are (the "key pressed: …" text is DEBUG = 16).
         # fake-cec takes no args.
-        if self.cec_cmd[0] == "cec-client":
+        real = self.cec_cmd[0] == "cec-client"
+        if real:
             cmd += ["-t", "p", "-o", "PiellyBox", "-d", "8"]
         backoff = 1.0
         while not self._stopping.is_set():
@@ -194,7 +195,8 @@ class CECBackend:
             try:
                 self._proc = subprocess.Popen(
                     cmd,
-                    stdin=subprocess.DEVNULL,
+                    # a pipe we keep open: cec-client takes commands on stdin
+                    stdin=subprocess.PIPE if real else subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     text=True,
@@ -202,6 +204,15 @@ class CECBackend:
             except OSError as e:
                 log.warning("cannot start %s: %s", cmd[0], e)
                 return
+            if real:
+                # Announce ourselves as the active source. TVs only forward
+                # remote keys to the active source, and registering (at boot,
+                # or after cec-client restarts) does not make us one — on a
+                # real TV the keys stopped after a reboot until the input was
+                # switched away and back. Side effect: the TV switches to the
+                # box's input when it starts. cec-client reads this once it is
+                # connected ("waiting for input").
+                self.send("as")
             assert self._proc.stdout is not None
             for line in self._proc.stdout:
                 ev = self.parse_line(line)
@@ -217,6 +228,19 @@ class CECBackend:
             backoff = 1.0 if time.monotonic() - started > 30 else min(backoff * 2, 30.0)
             log.warning("%s exited; restarting in %.0fs", cmd[0], backoff)
             self._stopping.wait(backoff)
+
+    def send(self, command: str) -> bool:
+        """Send one cec-client console command (e.g. "as"). False when
+        cec-client is not running or not ours to talk to."""
+        proc = self._proc
+        if proc is None or proc.stdin is None:
+            return False
+        try:
+            proc.stdin.write(command + "\n")
+            proc.stdin.flush()
+            return True
+        except (OSError, ValueError):   # exited / pipe closed
+            return False
 
     def stop(self) -> None:
         self._stopping.set()

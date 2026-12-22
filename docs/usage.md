@@ -233,8 +233,14 @@ The full list of keys and what reads each one is in
 
 ## 2. Day-to-day use
 
-**TV remote (HDMI-CEC)** drives the PiellyBox screens — no keyboard or mouse
-(the CEC key mapping is not yet verified on a real TV, see `hw/cec.md`):
+**TV remote (HDMI-CEC)** drives the PiellyBox screens and Jellyfin — no
+keyboard or mouse. Turn CEC on in the TV's settings (Sony *BRAVIA Sync*,
+Samsung *Anynet+*, LG *SimpLink*, …) and use the Pi's HDMI0 port. When the box
+starts, it makes itself the TV's active input (the TV switches to it): TVs only
+send remote keys to the active input. Arrows and OK have been seen working on
+one real TV so far; which other keys arrive depends on the TV — see
+[`hw/cec.md`](../hw/cec.md). In Jellyfin, set *Settings → Display → Display
+mode* to **TV**, or the arrows only scroll the page.
 
 | Key | Action |
 |---|---|

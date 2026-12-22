@@ -231,12 +231,17 @@ class InputBackend(Protocol):
     def stop(self) -> None: ...
 ```
 
-- **CECBackend:** runs `cec-client -d 8` on a thread and parses lines like
-  `key pressed: up (1)` by key name (up/down/left/right/select/enter,
-  exit→back, root menu→home, display information→info) into `KeyEvent`s.
-  The sink runs `xdotool key` (X11) so Chromium receives them as normal
-  keystrokes. This mapping has not been verified on real hardware yet
-  (README → "Future work / not implemented").
+- **CECBackend:** runs `cec-client -t p -o PiellyBox -d 8` on a thread — a
+  playback device named PiellyBox, logging TRAFFIC frames — and sends it `as`
+  (Active Source) on every start, because TVs only forward remote keys to the
+  active source (the TV switches to the box's input as a result). It parses
+  received *User Control Pressed* frames (`>> X4:44:CC`) by the spec's UI
+  command code (`CEC_UI_COMMANDS`: select, arrows, root menu→home,
+  exit/Samsung return→back, media keys, digits) into `KeyEvent`s; libcec's
+  DEBUG text (`key pressed: up (1)`) is accepted too. The sink runs
+  `xdotool key` (X11) so Chromium receives them as normal keystrokes. Arrow
+  and Select frames are captured from one real TV; details and tested TVs in
+  [`hw/cec.md`](../hw/cec.md).
 - **Web remote (phone):** the `/remote` page talks to the `/ws-remote`
   WebSocket with `{type:"move"|"click"|"wheel"|"key", ...}` messages. Pointer
   events and typed text go through `PointerRouter` (`pointer.py`): Chromium CDP
