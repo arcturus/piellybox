@@ -96,8 +96,7 @@ follow-ups remain.
 - #15 playback on the Pi — HDMI sound done (PR #20); fresh-install sound
   check, no scans during playback, codec table open.
 - #16 field robustness — merged (PR #24).
-- #17 secrets and privileges — merged (PRs #26, #30, and the config-writer
-  fix); not verified on hardware (upgrade to the `piellybox-kiosk` user).
+- #17 secrets and privileges — merged (PRs #26, #30, #32); not verified on hardware (upgrade to the `piellybox-kiosk` user).
 - #18 v0.1 release — license, SECURITY.md, CI, versioned install done;
   owner settings, a hardware pass on `main` and the tag open.
 - #19 phone's own keyboard on the remote — merged (PR #22); real phones and

@@ -2,10 +2,11 @@
 # PiellyBox: first step of piellybox-hostapd.service, run as root.
 #
 # The control app's user (`piellybox`) owns /etc/piellybox and may start the
-# hotspot unit, so root must not read or write a file there: config.py writes
-# config.yaml through config.yaml.tmp, and a symbolic link `piellybox` put at
-# that name would turn a root write into a write (and chown) of its choosing.
-# So:
+# hotspot unit, so root must not read or write a file there: any file or
+# link in that directory is `piellybox`'s choice. (Earlier versions of
+# config.py wrote through a fixed config.yaml.tmp and followed a link put
+# there; the writer now uses a fresh temporary file, and this rule stays as
+# defence in depth.) So:
 #   1. the hotspot passphrase is saved in config.yaml (if it has none) by
 #      `apconf.py ensure-passphrase` run as `piellybox`, not as root;
 #   2. config.yaml is read as `piellybox` and copied into the unit's own
