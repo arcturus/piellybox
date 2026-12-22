@@ -63,14 +63,14 @@ else
   # fresh NVRAM vars for this throwaway build
   cp "$(dirname "$OVMF_CODE")/OVMF_VARS.fd" "$GB/OVMF_VARS.fd"
 
-  if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then QEMU="qemu-system-x86_64"; CPU=host
-  elif [ -e /dev/kvm ] && id -nG | tr ' ' '\n' | grep -qx kvm; then QEMU="sg kvm qemu-system-x86_64"; CPU=host
-  else QEMU="qemu-system-x86_64"; CPU=max; fi
+  if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then QEMU=(qemu-system-x86_64); CPU=host
+  elif [ -e /dev/kvm ] && [[ " $(id -nG) " == *" kvm "* ]]; then QEMU=(sg kvm qemu-system-x86_64); CPU=host
+  else QEMU=(qemu-system-x86_64); CPU=max; fi
 
   qemu-img create -f qcow2 -b "$STOCK" -F qcow2 "$GB/disk.qcow2" >/dev/null
   # NOTE: no seed attached — stock has no cloud-init, so the Debian first-boot
   # wizard appears on the serial console and we drive it below.
-  $QEMU -machine q35 -cpu $CPU -m 4G -smp 2 \
+  "${QEMU[@]}" -machine q35 -cpu "$CPU" -m 4G -smp 2 \
     -drive if=pflash,format=raw,unit=0,file="$OVMF_CODE",readonly=on \
     -drive if=pflash,format=raw,unit=1,file="$GB/OVMF_VARS.fd" \
     -drive file="$GB/disk.qcow2",format=qcow2,if=virtio \

@@ -36,12 +36,32 @@ jobs:
           python-version: "3.13"
       - name: Install a pinned shellcheck
         run: python -m pip install shellcheck-py==0.12.0.1
-      # Severity "warning" and up. Excluded for now (tracked as follow-ups,
-      # remove an exclusion once the scripts are fixed):
-      #   SC2034 unused variable, SC2336 `cp -r` is implementation-defined,
-      #   SC2337 grep -q in a pipefail pipeline can race.
-      # dev/qemu/*.sh is not checked yet (it has SC2068 errors to fix first).
+      # Severity "warning" and up. Excluded for now (a follow-up: remove the
+      # exclusion once scripts/install.sh is fixed):
+      #   SC2336 `cp -r` is implementation-defined (scripts/install.sh).
       - name: Run shellcheck
         run: |
-          shellcheck --severity=warning --exclude=SC2034,SC2336,SC2337 \
-            scripts/*.sh scripts/lib/*.sh scripts/piellybox-config dev/*.sh
+          shellcheck --severity=warning --exclude=SC2336 \
+            scripts/*.sh scripts/lib/*.sh scripts/piellybox-config \
+            dev/*.sh dev/qemu/*.sh
+
+  pi-wheels:
+    # The Pi installs requirements.txt with pip on Raspberry Pi OS trixie
+    # (aarch64, CPython 3.13). Every pinned package, direct or from
+    # constraints.txt, must have a wheel for it, or a pin bump (e.g. from
+    # Dependabot) would make the install build from source or fail on the Pi.
+    # Environment markers are evaluated for this runner (Linux), as on the Pi.
+    name: aarch64 cp313 wheels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Download every pinned runtime dependency as an aarch64 wheel
+        run: |
+          python -m pip download --quiet --only-binary=:all: \
+            --platform manylinux2014_aarch64 --platform manylinux_2_28_aarch64 \
+            --python-version 3.13 --implementation cp \
+            -r src/control_app/requirements.txt -d "$RUNNER_TEMP/wheels"
+          ls "$RUNNER_TEMP/wheels"

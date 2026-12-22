@@ -61,7 +61,7 @@ The control app is platform-agnostic; run it locally to work on the UI/state:
 
 ```bash
 python3 -m venv .venv-dev && source .venv-dev/bin/activate
-pip install -r src/control_app/requirements.txt pytest
+pip install -r src/control_app/requirements-dev.txt   # pinned app deps + pytest
 bash dev/dev.sh run              # = python dev/run_dev.py: fake WiFi + Tailscale, listens on 0.0.0.0:8080
 # open http://127.0.0.1:8080 (TV) and http://127.0.0.1:8080/remote (phone)
 python -m pytest tests -q        # unit tests, run from the repo root
