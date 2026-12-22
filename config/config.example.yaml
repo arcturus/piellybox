@@ -14,9 +14,11 @@ jellyfin_url: http://jellyfin.home.ts.net:8096
 # certificate for the real name. "" = resolve the name normally.
 jellyfin_address: ""
 
-# WiFi regulatory domain (2-letter country code) for client mode and for the
-# setup hotspot. Change me to where the box is used!
-wifi_country: US
+# WiFi regulatory domain (2-letter country code, e.g. ES, DE, NO) for client
+# mode and for the setup hotspot. "" = keep the country the system already has
+# (e.g. the one chosen in Raspberry Pi Imager); install.sh then writes that
+# country here. Set it when the box is used in another country.
+wifi_country: ""
 
 # Captive-portal detection (hotel/café WiFi that needs a click-through page).
 # A plain-http URL that must answer "204 No Content"; any other answer is

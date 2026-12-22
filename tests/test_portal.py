@@ -521,6 +521,10 @@ class FakeWifi:
         self.last_scan = []
         self.url = "http://hotel.test/login"
         self.ap = False
+        self.profiles = {}           # saved NetworkManager profiles: SSID -> names
+        self.connects = []           # (ssid, password, save) per connect()
+        self.connect_ok = True
+        self.ap_starts = 0
     def connectivity(self, probe_url):
         self.probes.append(probe_url)
         return self.level
@@ -535,8 +539,17 @@ class FakeWifi:
     def stop_ap(self):
         self.ap = False
         return True
+    def start_ap(self):
+        self.ap_starts += 1
+        self.ap = True
+        return True
     def qr_payload(self):
         return "http://192.168.4.1:8080/pair"
+    def saved_profiles(self):
+        return dict(self.profiles)
+    def connect(self, ssid, password="", save=True):
+        self.connects.append((ssid, password, save))
+        return self.connect_ok
 
 
 class FakeTs:
@@ -544,6 +557,9 @@ class FakeTs:
         self.up_calls = []
         self.up_ok = True
         self.online = False
+        self.login = ""              # what login_state() reports
+    def login_state(self, data=None):
+        return self.login
     def up(self, key):
         self.up_calls.append(key)
         return self.up_ok
@@ -600,6 +616,9 @@ def A(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_ts_key_tried", None)
     monkeypatch.setattr(mod, "_failed", set())
     monkeypatch.setattr(mod, "_pending_pw", {})
+    monkeypatch.setattr(mod, "_unsaved", set())
+    monkeypatch.setattr(mod, "_profile_failed", set())
+    monkeypatch.setattr(mod, "_connecting", False)
     monkeypatch.setattr(mod, "_jellyfin_reachable", lambda url: mod.ts.online)
     return mod
 

@@ -39,7 +39,9 @@ xdotool), creates the `piellybox` service user, copies the app to
 `/opt/piellybox`, drops `/etc/piellybox/config.yaml` (chmod 600), builds a venv,
 writes `/etc/sudoers.d/piellybox` (only the exact commands the app runs),
 allows the kiosk service to start the X server, sets the WiFi country from
-`wifi_country`, enables HDMI-CEC, links `piellybox-config` into
+`wifi_country` — only when the config names one; otherwise it keeps the
+country the system already has (e.g. chosen in Raspberry Pi Imager) and
+writes it into `wifi_country` — enables HDMI-CEC, links `piellybox-config` into
 `/usr/local/bin`, and enables and starts the `piellybox-control`,
 `piellybox-kiosk` and `piellybox-watchdog` services.
 
@@ -121,7 +123,11 @@ sudo piellybox-config set wifi_country ES
   used automatically once WiFi is up and Tailscale is down, then cleared from
   the file. Reboots just rejoin the tailnet — no key needed again.
 - **`wifi_country`** — the 2-letter country code of where the box is used
-  (WiFi regulatory domain).
+  (WiFi regulatory domain). Empty by default: `install.sh` then keeps the
+  country the system already has (set in Raspberry Pi Imager, for example)
+  and records it here. Set it when the box moves to another country.
+  Installs made before this change copied `US` from the example file; if
+  that is not where the box is, set the right one.
 
 (The control app reads the file at start; `piellybox-config set …` restarts it
 for you. All settings: [Changing settings](#changing-settings).)
@@ -154,13 +160,22 @@ pin off. Changing the server's host from the TV (*Edit server*) clears the pin.
 ### First boot with a new network
 
 1. Power on. No known WiFi → **WiFi picker** appears (TV-remote navigable).
-2. Pick the SSID. An open network connects directly. A new secured one →
+   A network the Pi already has a saved WiFi profile for — e.g. the one given
+   to Raspberry Pi Imager — counts as known: the boot screen waits for it
+   (up to 60 s) instead of showing the picker.
+2. Pick the SSID. An open network, or one marked *known* (paired before, or
+   with a saved WiFi profile on the Pi), connects directly. A new secured one →
    PiellyBox starts its `PiellyBox-Setup` hotspot (WPA2 by default); a QR code
    and the hotspot password (`piellyboxsetup` by default) appear on screen.
 3. Join the hotspot with your phone, scan the QR (or open
    `http://192.168.4.1:8080/pair`), pick the target network, type its password
    on the phone's keyboard. The phone is told to check the TV: the box drops
    the hotspot to join the network, so the result shows there.
+   *Remember this network* on (default): the password is stored in
+   `config.yaml` and NetworkManager keeps a profile, so the box rejoins it
+   after reboots. Off: the password is used for this one connect and nothing
+   is saved — no `known_networks` entry and no NetworkManager profile on disk
+   (an in-memory one only, gone after a reboot).
 4. PiellyBox connects, starts Tailscale, waits for home — then Jellyfin opens
    fullscreen. (If the network has a sign-in page, that comes first — see
    [WiFi with a sign-in page](#wifi-with-a-sign-in-page-captive-portals).)
@@ -202,7 +217,7 @@ Two ways to change a setting:
    | `jellyfin_address` | `jellyfin_address` | optional IP address for the URL's host, used instead of DNS; `""` = normal DNS. Changing it also restarts the kiosk |
    | `home_node` | `tailscale.home_node` | Tailscale host name of the Jellyfin node |
    | `ts_auth_key` | `tailscale.auth_key` | one-time key; cleared after use |
-   | `wifi_country` | `wifi_country` | 2-letter country code |
+   | `wifi_country` | `wifi_country` | 2-letter country code (`NO` works unquoted); `""` = keep the system's |
    | `ap_ssid` | `setup_ap.ssid` | hotspot name, 1–32 bytes |
    | `ap_passphrase` | `setup_ap.passphrase` | 8–63 ASCII characters, or `""` for an **open** hotspot |
    | `portal_probe_url` | `portal_probe_url` | captive-portal check: a plain `http://` URL that answers `204 No Content` (`https://` is rejected); `""` turns detection off. Not asked by `setup` |
@@ -259,19 +274,36 @@ not incognito.
 
 ```
 PiellyBox
-  ● WiFi        CoffeeShop_Guest
-  ● Tailscale   online            ← home node reached
-  ● Jellyfin    ok                ← /health answered
+  ● WiFi                 CoffeeShop_Guest
+  ● Tailscale            connected        ← or: down / key expired: needs re-login / …
+  ● Home node (jellyfin) online           ← the home_node peer is online
+  ● Jellyfin             ok               ← /health answered
   [Re-pick network] [Edit server] [Diagnostics]
 ```
 
 - **Re-pick network** — back to the WiFi picker, even while connected.
 - **Edit server** — change `jellyfin_url` from the TV (opens a URL prompt).
-- **Diagnostics** — current SSID, Tailscale up, this device's tailnet IP,
-  home-node and Jellyfin reachability.
+- **Diagnostics** — current SSID, Tailscale up (and why not, when it is a
+  login problem), this device's tailnet IP, home node name and whether it is
+  online, Jellyfin reachability, and any settings `config.yaml` had that could
+  not be used.
 
 If the link is not up after 60 s the **error screen** names the failing step;
-it stays until that step recovers or you press OK to retry.
+it stays until that step recovers or you press OK to retry. An expired
+Tailscale key is shown at once (*tailscale key expired*), with what to do —
+see [Tailscale key expiry](#tailscale-key-expiry). OK (*Retry*) also lets the
+box try a configured auth key once more, so a first join that failed (for
+example before the network had given the box an address) does not need a
+restart.
+
+**Settings problem bar** — when `/etc/piellybox/config.yaml` has a setting the
+box cannot use (a channel of `6a`, `tailscale: x`, a URL without `http://`,
+…), the box still starts: it uses the default for that setting, and a bar at
+the bottom of every PiellyBox screen says how many settings were ignored and
+shows the first one (*Diagnostics* lists them all; so does
+`journalctl -u piellybox-control`). Fix the file, or set the value with
+`piellybox-config`, and the control app restarts without the bar. The bar is
+not visible once Jellyfin is on screen.
 
 ### The URL banner
 
@@ -404,7 +436,7 @@ call the API. Only use it on networks you trust. (Deliberate for now — see
 
 | Symptom | What to do |
 |---|---|
-| Stuck on the status screen / error screen | Status screen → *Diagnostics*; the error screen (after 60 s) names the failing step. WiFi wrong → *Re-pick network*. Tailscale dot red but WiFi green → check the home node is up (`tailscale status` from your laptop). |
+| Stuck on the status screen / error screen | Status screen → *Diagnostics*; the error screen (after 60 s) names the failing step. WiFi wrong → *Re-pick network*. Tailscale dot green but *Home node* red → check the home node is up and its name matches `home_node` (`tailscale status` from your laptop). Tailscale dot red → its text says whether it is a login problem. |
 | Banner shows but home stays offline | Home node down, or its MagicDNS name differs from `home_node`. Fix: `piellybox-config set home_node <correct-name>` — or try the URL in the banner from another device on your tailnet. |
 | Jellyfin dot red (TS online) | Server not answering `GET /health` at `jellyfin_url`. Status screen → *Edit server*, or `piellybox-config set jellyfin_url …` over SSH. If the name does not resolve on the Pi (`getent hosts <host>` is empty): [Jellyfin name that only resolves at home](#jellyfin-name-that-only-resolves-at-home). |
 | Forgot the Pi's address | It has a normal DHCP lease on whatever network it joined; check your router, or SSH via its tailnet name (`ssh <user>@<hostname>.<tailnet>`). |
@@ -416,7 +448,11 @@ call the API. Only use it on networks you trust. (Deliberate for now — see
 | Signed in, but then "Can't reach home" | The network probably blocks VPNs, so Tailscale cannot connect — not supported. Check from a phone on the same WiFi whether Tailscale works there. |
 | "Could not open the sign-in page on this screen" | The control app could not reach the kiosk browser (DevTools connection on port 9222). `sudo systemctl restart piellybox-kiosk`, then try again. |
 | Sign-in page is on the TV and you want out | **Home** on the TV remote, or *Back to PiellyBox* on the phone remote. |
-| Forget a saved network | Remove its entry under `known_networks:` in `/etc/piellybox/config.yaml`, delete its NetworkManager profile (`sudo nmcli connection delete id <ssid>` — the watchdog reconnects saved profiles), restart the control service. |
+| Forget a saved network | Remove its entry under `known_networks:` in `/etc/piellybox/config.yaml`, delete its NetworkManager profile (`sudo nmcli connection delete id <name>` — the watchdog reconnects saved profiles; `nmcli connection show` lists them, and a network set up in Raspberry Pi Imager is called `preconfigured`), restart the control service. |
+| "Settings problem" bar on the TV | A setting in `config.yaml` could not be used and its default is in use; the bar shows the first one, *Diagnostics* all. Fix the file (`sudo piellybox-config show`, `set …`) or edit it and `sudo systemctl restart piellybox-control`. |
+| Error *tailscale key expired* | See [Tailscale key expiry](#tailscale-key-expiry). |
+| Error *tailscale not logged in* / *device not approved* | No auth key was used yet (`sudo piellybox-config set ts_auth_key tskey-auth-…`), or the tailnet requires device approval: approve the box in the Tailscale admin console. |
+| Picking a known network asks for phone pairing | Its saved profile failed to connect (password changed?). Pair from the phone with the new password. |
 
 **Useful SSH one-liners:**
 
@@ -431,6 +467,21 @@ sudo cat /etc/piellybox/config.yaml                         # full config (secre
 
 `config.yaml` holds secrets (Tailscale key until it is used, WiFi passwords, the
 hotspot passphrase) — it is `chmod 600`; don't commit or paste it anywhere.
+
+### Tailscale key expiry
+
+Tailscale node keys expire — 180 days after the box joined, by default. After
+that the box drops off the tailnet and the TV shows the error *tailscale key
+expired*. To avoid it, turn key expiry off for the box once it has joined: in
+the Tailscale admin console → *Machines* → the box's `…` menu → *Disable key
+expiry*. (Devices joined with a key that carries ACL tags have key expiry off
+by default.)
+
+When it has expired: create a new auth key (admin console → *Settings* →
+*Keys*), then `sudo piellybox-config set ts_auth_key tskey-auth-…`; the control
+app restarts and runs `tailscale up` with it. Re-login with a new key after an
+expiry has not been tried on the box yet; if the box stays on the error, run
+`sudo tailscale up --auth-key=tskey-auth-… --force-reauth` over SSH.
 
 ## 5. What the Pi only gives you
 

@@ -37,7 +37,7 @@
 
   <div class="row">
     <input type="checkbox" id="remember" checked style="width:auto" />
-    <span class="chk">Remember this network for next time</span>
+    <span class="chk">Remember this network for next time (off: used once, nothing is saved on the box)</span>
   </div>
 
   <button id="go" disabled>Connect PiellyBox</button>
@@ -60,6 +60,8 @@ async function loadNets(){
     // known first, then by signal
     nets.sort((a,b)=>(b.known-a.known)||(b.signal-a.signal));
     ssidSel.innerHTML='';
+    // "known": paired before, or the box has a saved WiFi profile for it
+    window._knownNets=nets.filter(n=>n.known).map(n=>n.ssid);
     nets.forEach(n=>{
       const o=document.createElement('option');
       o.value=n.ssid;
@@ -67,17 +69,16 @@ async function loadNets(){
       ssidSel.appendChild(o);
     });
     goBtn.disabled=false;
+    showKnownHint();
   }catch(e){ st.textContent='Could not read scan.'; }
 }
 
 // show a hint when the picked network is already known to PiellyBox
-ssidSel.addEventListener('change',()=>{
+function showKnownHint(){
   const known=(window._knownNets||[]).includes(ssidSel.value);
   document.getElementById('known-hint').style.display=known?'block':'none';
-});
-
-async function loadConfig(){ try{ window._knownNets=await (await fetch(BASE+'/api/config')).json().then(c=>c.known_networks||[]); }catch(e){} }
-loadConfig();
+}
+ssidSel.addEventListener('change', showKnownHint);
 
 goBtn.addEventListener('click', async ()=>{
   const ssid=ssidSel.value;

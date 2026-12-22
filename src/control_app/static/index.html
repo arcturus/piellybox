@@ -99,6 +99,16 @@
   #ts-banner .tag{color:var(--acc);font-weight:700;white-space:nowrap}
   #ts-banner .url{font-family:monospace;color:var(--txt);overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap}
+
+  /* config.yaml had settings the app could not use: it runs on defaults for
+     those, and says so on every PiellyBox screen until the file is fixed */
+  #cfg-note{position:fixed;left:0;right:0;bottom:0;z-index:55;display:none;
+    padding:1.2vh 3vw;background:#2a1a12;border-top:1px solid var(--bad);
+    font-size:2.2vh;color:var(--txt)}
+  #cfg-note.show{display:block}
+  #cfg-note b{color:var(--bad)}
+  #cfg-note .first{color:var(--dim);font-family:monospace;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap;margin-top:.4vh}
 </style>
 </head>
 <body>
@@ -120,6 +130,7 @@
     <h1 class="title" style="align-self:flex-start">PiellyBox</h1>
     <div class="card"><span class="dot" id="d-wifi"></span><span class="lbl">WiFi</span><span class="val" id="v-wifi">—</span></div>
     <div class="card"><span class="dot" id="d-ts"></span><span class="lbl">Tailscale (home link)</span><span class="val" id="v-ts">—</span></div>
+    <div class="card"><span class="dot" id="d-home"></span><span class="lbl">Home node <span id="l-home" style="color:var(--dim)"></span></span><span class="val" id="v-home">—</span></div>
     <div class="card"><span class="dot" id="d-jf"></span><span class="lbl">Jellyfin</span><span class="val" id="v-jf">—</span></div>
     <div class="actions">
       <div class="btn" data-act="repick">Re-pick network</div>
@@ -186,6 +197,11 @@
   <span class="tag">Jellyfin</span>
   <span class="url" id="ts-banner-url"></span>
   <span class="ip" id="ts-banner-ip" style="color:var(--dim);white-space:nowrap"></span>
+</div>
+
+<div id="cfg-note" role="status">
+  <b>Settings problem:</b> <span id="cfg-note-text"></span>
+  <div class="first" id="cfg-note-first"></div>
 </div>
 
 <div id="rptr"></div>
@@ -274,11 +290,43 @@ async function loadConfig(){ try{ const c=await (await fetch('/api/config')).jso
 
 function diagText(){
   if(!state) return 'no state yet';
-  return ['WiFi: '+(state.ssid||'none'),
-          'Tailscale up: '+ (state.ts_up?'yes':'no'),
+  const lines=['WiFi: '+(state.ssid||'none'),
+          'Tailscale up: '+ (state.ts_up?'yes':'no')+(state.ts_login?' ('+tsText()+')':''),
           'This device IP: '+(state.ts_ip||'not assigned'),
-          'Home node online: '+(state.home_online?'yes':'no'),
-          'Jellyfin reachable: '+(state.jellyfin_reachable?'yes':'no')] .join('\n');
+          'Home node ('+(state.home_node||'?')+') online: '+(state.home_online?'yes':'no'),
+          'Jellyfin reachable: '+(state.jellyfin_reachable?'yes':'no')];
+  (state.config_errors||[]).forEach(e=>lines.push('config.yaml: '+e));
+  return lines.join('\n');
+}
+
+// Tailscale row / error text for TailscaleManager.login_state()
+const TS_LOGIN={
+  key_expired:'key expired: needs re-login',
+  needs_login:'not logged in',
+  needs_approval:'waiting for approval',
+};
+function tsText(){ return TS_LOGIN[state.ts_login]||'down'; }
+// error screen: what each failing step means, in a sentence
+const STEP_TEXT={
+  'tailscale key expired':'This box\u2019s Tailscale key has expired. Log it in again with a new auth key (sudo piellybox-config set ts_auth_key …), and turn off key expiry for it in the Tailscale admin console.',
+  'tailscale not logged in':'Tailscale is not logged in. Add an auth key: sudo piellybox-config set ts_auth_key …',
+  'tailscale device not approved':'Tailscale is waiting for this device to be approved in the admin console.',
+};
+function errText(step){
+  if(!step) return 'Check WiFi and Tailscale.';
+  return 'Step: '+step+(STEP_TEXT[step]?' \u2014 '+STEP_TEXT[step]:'');
+}
+
+// settings config.yaml had to ignore: shown on every screen until fixed
+function renderCfgNote(){
+  const errs=(state&&state.config_errors)||[];
+  const el=$('#cfg-note');
+  if(!errs.length){ el.classList.remove('show'); return; }
+  $('#cfg-note-text').textContent=(errs.length===1?'1 setting':errs.length+' settings')+
+    ' in /etc/piellybox/config.yaml could not be used; running on defaults for '+
+    (errs.length===1?'it':'them')+'. Fix the file (or use piellybox-config) and restart.';
+  $('#cfg-note-first').textContent=errs[0];
+  el.classList.add('show');
 }
 
 // top banner: advertise the Jellyfin URL once we hold an assigned tailnet IP.
@@ -314,8 +362,12 @@ function esc(s){return (s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':
 function renderStatus(){
   const set=(d,v,on,val)=>{ $(d).className='dot '+(on?'on':'off'); $(v).textContent=val; };
   set('#d-wifi','#v-wifi', !!state.ssid, state.ssid||'none');
-  set('#d-ts','#v-ts', !!(state.ts_up&&state.home_online), (state.ts_up?(state.home_online?'online':'home offline'):'down'));
-  set('#d-jf','#v-jf', !!state.jellyfin_reachable, state.jellyfin_reachable?'ok':'—');
+  set('#d-ts','#v-ts', !!state.ts_up, state.ts_up?'connected':tsText());
+  $('#l-home').textContent=state.home_node?'('+state.home_node+')':'';
+  set('#d-home','#v-home', !!state.home_online,
+      state.home_online?'online':(state.ts_up?'offline':'—'));
+  set('#d-jf','#v-jf', !!state.jellyfin_reachable,
+      state.jellyfin_reachable?'ok':(state.home_online?'not answering':'—'));
 }
 
 async function showPairing(){
@@ -366,12 +418,12 @@ function onState(s){
   const key=s.state+'|'+(s.ssid||'')+'|'+(s.ap_on?1:0);
   const same=(key===_lastKey); _lastKey=key;
   if(same){
-    renderBanner();
+    renderBanner(); renderCfgNote();
     if(s.state==='ts_connecting'||s.state==='ready') renderStatus();
-    if(s.state==='error') $('#err-why').textContent=s.error_step?('Step: '+s.error_step):'Check WiFi and Tailscale.';
+    if(s.state==='error') $('#err-why').textContent=errText(s.error_step);
     return;
   }
-  renderBanner();
+  renderBanner(); renderCfgNote();
   const conn=$('#connecting');
   if(s.state==='wifi_connecting'){
     show('wifi'); loadNets();
@@ -400,7 +452,7 @@ function onState(s){
   else if(s.state==='error'){
     show('error');
     $('#err-big').textContent='Can’t reach home';
-    $('#err-why').textContent=s.error_step?('Step: '+s.error_step):'Check WiFi and Tailscale.';
+    $('#err-why').textContent=errText(s.error_step);
   }
 }
 

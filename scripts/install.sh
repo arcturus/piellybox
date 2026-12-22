@@ -125,7 +125,7 @@ elif [ -n "${PIELLYBOX_CONFIG:-}" ]; then
   log "  installed $PIELLYBOX_CONFIG as $CONF/config.yaml"
 else
   cp "$SRC/config/config.example.yaml" "$CONF/config.yaml"
-  log "  created $CONF/config.yaml — EDIT IT: jellyfin_url, tailscale auth_key, wifi_country"
+  log "  created $CONF/config.yaml — EDIT IT: jellyfin_url, tailscale auth_key (wifi_country: the system's is kept unless you set one)"
 fi
 # hostapd/dnsmasq config is generated from config.yaml now; drop old static copies
 rm -f "$CONF/hostapd.conf" "$CONF/dnsmasq.conf"
@@ -157,6 +157,7 @@ piellybox ALL=(root) NOPASSWD: \
   /usr/bin/nmcli radio wifi on, \
   /usr/bin/nmcli connection up id *, \
   /usr/bin/nmcli connection delete id *, \
+  /usr/bin/nmcli connection add save no *, \
   /usr/bin/nmcli device wifi connect *, \
   /usr/bin/tailscale up *, \
   /usr/bin/tailscale down
@@ -192,13 +193,40 @@ EOF
 chmod 644 /etc/chromium/policies/managed/piellybox.json
 
 # ---- hardware ---------------------------------------------------------------
+# Only a country the config names explicitly is applied. Without one, the
+# system's stays (e.g. the country chosen in Raspberry Pi Imager) and is
+# written back to the config, so the hotspot uses it too.
+system_country() {
+  local cc=""
+  if command -v raspi-config >/dev/null; then
+    cc="$(raspi-config nonint get_wifi_country 2>/dev/null || true)"
+  fi
+  if [ -z "$cc" ] && command -v iw >/dev/null; then
+    cc="$(iw reg get 2>/dev/null | sed -n 's/^country \([A-Z][A-Z]\):.*/\1/p' | head -n1)"
+  fi
+  cc="$(printf '%s' "$cc" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+  case "$cc" in
+    00|"") return 0 ;;                      # world domain / none: nothing to keep
+    [A-Z][A-Z]) printf '%s\n' "$cc" ;;
+  esac
+}
 COUNTRY="$(PIELLYBOX_CONFIG_DIR="$CONF" "$DEST/venv/bin/python" "$DEST/src/control_app/apconf.py" get wifi_country || true)"
 if [ -n "$COUNTRY" ]; then
-  log "WiFi regulatory domain: $COUNTRY"
+  log "WiFi regulatory domain (from $CONF/config.yaml): $COUNTRY"
   if command -v raspi-config >/dev/null; then
     raspi-config nonint do_wifi_country "$COUNTRY" || true   # also lifts the rfkill block
   else
     iw reg set "$COUNTRY" 2>/dev/null || true
+  fi
+else
+  SYS_COUNTRY="$(system_country)"
+  if [ -n "$SYS_COUNTRY" ]; then
+    log "WiFi regulatory domain: keeping the system's ($SYS_COUNTRY), recorded in $CONF/config.yaml"
+    PIELLYBOX_CONFIG_DIR="$CONF" PIELLYBOX_NO_APPLY=1 \
+      "$DEST/scripts/piellybox-config" set wifi_country "$SYS_COUNTRY" >/dev/null \
+      || log "  (could not write it to $CONF/config.yaml)"
+  else
+    log "WiFi regulatory domain: none set — set one with: sudo piellybox-config set wifi_country <XX>"
   fi
 fi
 rfkill unblock wifi 2>/dev/null || true

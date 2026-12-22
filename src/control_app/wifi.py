@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 
 import connectivity as conn
@@ -21,6 +22,7 @@ class WifiAp:
     signal: int  # 0-100
     secured: bool
     frequency: str = ""
+    security: str = ""  # as nmcli lists it: "WPA2", "WPA1 WPA2", "WPA3", ""
 
     @property
     def bars(self) -> int:
@@ -43,6 +45,9 @@ class WifiManager:
         # last successful scan: a single radio can't scan while it is the AP,
         # so the pairing page is served the list from just before AP mode.
         self.last_scan: list[WifiAp] = []
+        # saved_profiles() cache: SSID -> profile names
+        self._profiles: dict[str, list[str]] | None = None
+        self._profiles_at = 0.0
 
     # -- plumbing ---------------------------------------------------------
     def _run(self, *cmd: str, timeout: int = 30) -> subprocess.CompletedProcess:
@@ -86,17 +91,69 @@ class WifiManager:
         self.last_scan = parse_nmcli_scan(p.stdout)
         return list(self.last_scan)
 
-    def connect(self, ssid: str, password: str = "") -> bool:
-        """Connect to an (optionally new) network. Returns success."""
+    # -- saved NetworkManager profiles ------------------------------------
+    PROFILES_TTL = 10.0  # s; the picker and the boot splash ask every few s
+
+    def saved_profiles(self) -> dict[str, list[str]]:
+        """SSID -> names of the saved NetworkManager WiFi profiles for it.
+
+        Matched by the profile's SSID, not its name: Raspberry Pi Imager saves
+        the network it was given as a profile called "preconfigured", the
+        flashable image as "piellybox-preseed", PiellyBox itself after the
+        SSID. Read-only nmcli calls (no sudo); cached for PROFILES_TTL.
+        """
+        if not self.is_available():
+            return {}
+        now = time.monotonic()
+        if self._profiles is not None and now - self._profiles_at < self.PROFILES_TTL:
+            return self._profiles
+        p = self._run("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show")
+        if p.returncode != 0:
+            return self._profiles or {}
+        out: dict[str, list[str]] = {}
+        for name in parse_nmcli_wifi_profiles(p.stdout):
+            q = self._run("nmcli", "--escape", "no", "-g", "802-11-wireless.ssid",
+                          "connection", "show", "id", name)
+            ssid = q.stdout.rstrip("\n") if q.returncode == 0 else ""
+            if ssid:
+                out.setdefault(ssid, []).append(name)
+        self._profiles, self._profiles_at = out, now
+        return out
+
+    def has_profile(self, ssid: str) -> bool:
+        return ssid in self.saved_profiles()
+
+    def _forget_profiles_cache(self) -> None:
+        self._profiles = None
+
+    def connect(self, ssid: str, password: str = "", save: bool = True) -> bool:
+        """Connect to an (optionally new) network. Returns success.
+
+        save=False ("remember" off on the pairing page): any new profile is
+        kept in NetworkManager's memory only (`connection add save no`), so
+        nothing is written to disk and it is gone after a reboot.
+        """
         if not self.is_available():
             return False
-        # saved profile that still works? just bring it up — no profile rewrite
-        # (SD-card write) on every boot
-        p = self._run_priv("nmcli", "connection", "up", "id", ssid, timeout=60)
-        if p.returncode == 0:
-            return True
+        self._forget_profiles_cache()
+        # A saved profile for this SSID that still works? Bring it up — no
+        # profile rewrite (SD-card write) on every boot. Looked up by SSID, so
+        # a network set up in Raspberry Pi Imager ("preconfigured") is used.
+        names = self.saved_profiles().get(ssid) or []
+        self._forget_profiles_cache()
+        for name in (names[:1] or [ssid]):
+            p = self._run_priv("nmcli", "connection", "up", "id", name, timeout=60)
+            if p.returncode == 0:
+                return True
+        if names and not password and ssid not in self._open_ssids():
+            # a profile we can't replace: we have no credentials of our own
+            # (never delete a working-elsewhere profile for nothing)
+            return False
         # (re)create the profile so new credentials replace stale ones
-        self._run_priv("nmcli", "connection", "delete", "id", ssid)
+        for name in dict.fromkeys(names + [ssid]):
+            self._run_priv("nmcli", "connection", "delete", "id", name)
+        if not save:
+            return self._connect_unsaved(ssid, password)
         if password:
             p = self._run_priv(
                 "nmcli", "device", "wifi", "connect", ssid, "password", password,
@@ -106,11 +163,41 @@ class WifiManager:
             p = self._run_priv("nmcli", "device", "wifi", "connect", ssid, timeout=60)
         return p.returncode == 0
 
+    def _open_ssids(self) -> set[str]:
+        return {a.ssid for a in self.last_scan if not a.secured}
+
+    def _connect_unsaved(self, ssid: str, password: str) -> bool:
+        """Join with an in-memory profile named after the SSID (`save no`)."""
+        sec: list[str] = []
+        if password:
+            ap = next((a for a in self.last_scan if a.ssid == ssid), None)
+            sec = ["wifi-sec.key-mgmt", key_mgmt_for(ap.security if ap else ""),
+                   "wifi-sec.psk", password]
+        p = self._run_priv(
+            "nmcli", "connection", "add", "save", "no", "type", "wifi",
+            "con-name", ssid, "ssid", ssid, *sec,
+        )
+        if p.returncode != 0:
+            return False
+        p = self._run_priv("nmcli", "connection", "up", "id", ssid, timeout=60)
+        if p.returncode != 0:
+            # leave nothing behind, not even in memory
+            self._run_priv("nmcli", "connection", "delete", "id", ssid)
+            return False
+        return True
+
     def active_ssid(self) -> str | None:
+        """The network the radio is on, from NetworkManager's cached list.
+
+        `--rescan no`: the default (`auto`) rescans whenever the list is older
+        than 30 s, taking the single radio off-channel — every poll during
+        playback. The active AP is current without a scan.
+        """
         if not self.is_available():
             return None
         p = self._run(
-            "nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi"
+            "nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi", "list",
+            "--rescan", "no",
         )
         return parse_nmcli_active(p.stdout)
 
@@ -212,6 +299,7 @@ def parse_nmcli_scan(stdout: str) -> list[WifiAp]:
             signal=signal,
             secured=parts[2].strip() not in ("", "--"),
             frequency=parts[3] if len(parts) > 3 else "",
+            security=parts[2].strip(),
         )
         if ap.ssid not in best or best[ap.ssid].signal < ap.signal:
             best[ap.ssid] = ap
@@ -225,3 +313,25 @@ def parse_nmcli_active(stdout: str) -> str | None:
         if len(parts) == 2 and parts[0] == "yes" and parts[1]:
             return parts[1]
     return None
+
+
+def parse_nmcli_wifi_profiles(stdout: str) -> list[str]:
+    """Parse `nmcli -t -f NAME,TYPE connection show` -> WiFi profile names."""
+    names = []
+    for line in stdout.splitlines():
+        parts = _split_terse(line)
+        if len(parts) == 2 and parts[1] == "802-11-wireless" and parts[0]:
+            names.append(parts[0])
+    return names
+
+
+def key_mgmt_for(security: str) -> str:
+    """NetworkManager key-mgmt for a WPA network, from nmcli's SECURITY column.
+
+    WPA3-only networks need SAE; anything that also offers WPA1/WPA2 (or is
+    unknown) gets WPA-PSK, which is what `device wifi connect` would pick.
+    """
+    s = security.upper()
+    if "WPA3" in s and "WPA2" not in s and "WPA1" not in s:
+        return "sae"
+    return "wpa-psk"

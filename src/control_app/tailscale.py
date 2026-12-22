@@ -70,6 +70,38 @@ class TailscaleManager:
                 return True
         return False
 
+    def login_state(self, data: dict | None = None) -> str:
+        """Why this node is not on the tailnet, when it is a login problem.
+
+        "key_expired"    the node key expired (180 days by default): needs a
+                         re-login (a new auth key) or key expiry turned off
+        "needs_login"    never logged in, or logged out
+        "needs_approval" logged in, waiting for an admin to approve the device
+        ""               none of these (running, starting, or unknown)
+
+        From `tailscale status --json`: BackendState, Self.Expired /
+        Self.KeyExpiry and the Health messages. Pass a status_json() dict to
+        avoid a second CLI call.
+        """
+        if data is None:
+            data = self.status_json()
+        if not isinstance(data, dict) or not data:
+            return ""
+        me = data.get("Self") or {}
+        if not isinstance(me, dict):
+            me = {}
+        health = " ".join(str(h) for h in (data.get("Health") or [])).lower()
+        expired = (bool(me.get("Expired")) or _in_past(me.get("KeyExpiry"))
+                   or ("key" in health and "expired" in health))
+        backend = str(data.get("BackendState") or "")
+        if expired and not (backend == "Running" and me.get("Online")):
+            return "key_expired"
+        if backend == "NeedsLogin":
+            return "needs_login"
+        if backend == "NeedsMachineAuth":
+            return "needs_approval"
+        return ""
+
     def self_ip(self, data: dict | None = None) -> str | None:
         """This device's assigned Tailscale IP (e.g. 100.x.y.z), or None when
         not on the tailnet yet. Surfaced in the banner so a user can reach
@@ -108,3 +140,24 @@ class TailscaleManager:
         if not self.is_available():
             return False
         return self._run("sudo", "-n", "tailscale", "down").returncode == 0
+
+
+def _in_past(stamp) -> bool:
+    """An RFC 3339 time from tailscale (e.g. "2025-01-02T03:04:05.123456789Z")
+    lies in the past. Unparseable or missing -> False."""
+    import datetime
+    import re
+
+    if not isinstance(stamp, str) or not stamp:
+        return False
+    # Go writes up to 9 fractional digits; Python wants at most 6
+    s = re.sub(r"(\.\d{6})\d+", r"\1", stamp.strip()).replace("Z", "+00:00")
+    try:
+        t = datetime.datetime.fromisoformat(s)
+    except ValueError:
+        return False
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=datetime.timezone.utc)
+    if t.year <= 1:  # Go's zero time: no expiry
+        return False
+    return t < datetime.datetime.now(datetime.timezone.utc)
