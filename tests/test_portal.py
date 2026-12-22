@@ -619,6 +619,12 @@ def A(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_unsaved", set())
     monkeypatch.setattr(mod, "_profile_failed", set())
     monkeypatch.setattr(mod, "_connecting", False)
+    monkeypatch.setattr(mod, "_try", {"ssid": None, "at": 0.0, "error": ""})
+    monkeypatch.setattr(mod, "_bad_password", set())
+    monkeypatch.setattr(mod, "_paired_ssid", None)
+    monkeypatch.setattr(mod, "_last_input", time.monotonic())
+    monkeypatch.setattr(mod, "_ap_since", None)
+    monkeypatch.setattr(mod, "_auto_ap_after", 0.0)
     monkeypatch.setattr(mod, "_jellyfin_reachable", lambda url: mod.ts.online)
     return mod
 
@@ -1092,11 +1098,22 @@ def test_api_portal_close_502_when_the_kiosk_cannot_navigate(A):
     r = asyncio.run(A.api_portal_close())
     assert r.status_code == 502 and body(r) == {"ok": False, "portal_open": True}
 
+def http_request(host="127.0.0.1", headers=None):
+    """A Starlette request as a route handler gets it (client + headers)."""
+    from starlette.requests import Request
+    return Request({
+        "type": "http", "method": "GET", "path": "/", "query_string": b"",
+        "client": (host, 50000),
+        "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()],
+    })
+
+
 def test_api_config_remote_url(A, monkeypatch):
     monkeypatch.setattr(A, "_lan_ip", lambda: "10.0.0.7")
-    assert asyncio.run(A.api_get_config())["remote_url"] == f"http://10.0.0.7:{A.PORT}/remote"
+    assert asyncio.run(A.api_get_config(http_request()))["remote_url"] == \
+        f"http://10.0.0.7:{A.PORT}/remote"
     monkeypatch.setattr(A, "_lan_ip", lambda: None)
-    assert asyncio.run(A.api_get_config())["remote_url"] is None
+    assert asyncio.run(A.api_get_config(http_request()))["remote_url"] is None
 
 
 # ---------------------------------------------------------------------------

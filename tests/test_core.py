@@ -44,7 +44,10 @@ def test_scan_uses_real_nmcli_fields_and_caches_for_ap_mode(monkeypatch):
     from wifi import WifiManager
     w = WifiManager()
     calls = []
+    hostapd = {"state": "inactive"}
     def fake_run(*cmd, timeout=30):
+        if cmd[:2] == ("systemctl", "is-active"):
+            return subprocess.CompletedProcess(cmd, 0, hostapd["state"] + "\n", "")
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, "Home:80:WPA2:5180 MHz\n", "")
     monkeypatch.setattr(w, "is_available", lambda: True)
@@ -52,7 +55,8 @@ def test_scan_uses_real_nmcli_fields_and_caches_for_ap_mode(monkeypatch):
     assert [a.ssid for a in w.scan()] == ["Home"]
     assert "SSID,SIGNAL,SECURITY,FREQ" in calls[0]   # SECURE is not an nmcli field
     # a single radio can't scan while it is the hotspot: serve the cached list
-    w._ap_on = True
+    hostapd["state"] = "active"
+    w._ap_state = None  # past the per-poll cache
     calls.clear()
     assert [a.ssid for a in w.scan()] == ["Home"] and calls == []
 
@@ -637,7 +641,9 @@ def test_example_config_is_valid_and_matches_defaults(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "CONFIG_DIR", tmp_path)
     monkeypatch.setattr(C, "CONFIG_PATH", tmp_path / "config.yaml")
     c = C.Config.load()
-    assert c == C.Config()
+    # no shared hotspot passphrase in the example: each load generates one
+    assert c.ap_passphrase_source == "generated"
+    assert c == C.Config(setup_ap_passphrase=c.setup_ap_passphrase)
     apconf.render_hostapd(c); apconf.render_dnsmasq(c)
 
 def test_config_roundtrips_hotspot_and_country(tmp_path, monkeypatch):

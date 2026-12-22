@@ -122,6 +122,14 @@ def _iface(v: str):
     return v if ok else None
 
 
+def _seconds(v: str):
+    try:
+        n = int(v.strip())
+    except ValueError:
+        return None
+    return n if 0 <= n <= 86400 else None
+
+
 def _channel(v: str):
     try:
         n = int(v.strip())
@@ -145,6 +153,8 @@ _FIELDS = (
     ("setup_ap", "passphrase", "setup_ap_passphrase", _ap_pass),
     ("setup_ap", "interface", "setup_ap_interface", _iface),
     ("setup_ap", "channel", "setup_ap_channel", _channel),
+    ("setup_ap", "auto_start", "setup_ap_auto_start", _seconds),
+    ("setup_ap", "idle_stop", "setup_ap_idle_stop", _seconds),
 )
 # fields where an explicitly empty value (`key:` or `key: ""`) means something
 # (off / none / keep the system's) instead of "use the default"
@@ -153,6 +163,31 @@ _EMPTY_MEANS_EMPTY = {"jellyfin_address", "wifi_country", "portal_probe_url",
 # fields whose value (bad or fallback) must never appear in errors or the log:
 # errors reach the journal, the TV and /api/state + /api/config (no auth)
 _SECRET = {"ts_auth_key", "setup_ap_passphrase"}
+
+
+# Per-device hotspot passphrase (#4). Lowercase letters and digits without
+# the look-alikes (no 0/o, 1/l/i), in groups of four: easy to read off the TV
+# and to type on a phone. 12 random characters from 31 = about 59 bits.
+PASSPHRASE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+PASSPHRASE_GROUPS = 3
+PASSPHRASE_GROUP_LEN = 4
+# Not a default: the passphrase every box shipped with before #4. A config
+# that still holds it gets a generated one on the next install.sh run.
+OLD_SHARED_PASSPHRASE = "piellyboxsetup"
+
+
+def generate_passphrase() -> str:
+    """A new random hotspot passphrase, e.g. `k7wq-3hzp-c9ma` (14 characters).
+
+    `secrets` is the OS's cryptographic random source. Fits the 8-63 ASCII
+    rule of WPA2 (and of apconf.validate / piellybox-config).
+    """
+    import secrets
+
+    return "-".join(
+        "".join(secrets.choice(PASSPHRASE_ALPHABET) for _ in range(PASSPHRASE_GROUP_LEN))
+        for _ in range(PASSPHRASE_GROUPS)
+    )
 
 
 def _scalar(v) -> str | None:
@@ -195,9 +230,18 @@ class Config:
     setup_ap_ip: str = "192.168.4.1"
     # setup_ap.* is the single source of truth for the pairing hotspot: the TV
     # shows these values and apconf.py renders hostapd/dnsmasq from them.
-    setup_ap_passphrase: str = "piellyboxsetup"  # empty = open hotspot
+    # Empty = open hotspot. There is no shared default: a Config without one
+    # in its file gets a fresh random one (see ap_passphrase_source), which
+    # the control app saves at start so apconf.py renders the same value.
+    setup_ap_passphrase: str = field(default_factory=generate_passphrase)
     setup_ap_interface: str = "wlan0"
     setup_ap_channel: int = 6
+    # seconds without any TV-remote / phone input on the picker (or on a WiFi
+    # error screen) before the setup hotspot starts by itself; 0 = never
+    setup_ap_auto_start: int = 60
+    # seconds a setup hotspot with no input and no phone on the pairing page
+    # stays up before the box stops it and looks for networks again; 0 = never
+    setup_ap_idle_stop: int = 600
     # WiFi regulatory domain (client + hotspot). Empty = keep the system's (e.g.
     # the country chosen in Raspberry Pi Imager); install.sh writes it back here.
     wifi_country: str = ""
@@ -214,13 +258,20 @@ class Config:
     # settings whose value in the file was unusable -> the fallback used. save()
     # leaves those as the user wrote them unless the app has changed them.
     bad: dict = field(default_factory=dict, compare=False, repr=False)
+    # where setup_ap_passphrase came from: "file" (a usable value in the file,
+    # or "" for an open hotspot; also any value given to the constructor), or
+    # "generated" by load() (the file had none, an unusable one, or there is
+    # no file) — then it exists only in memory until save()
+    ap_passphrase_source: str = field(default="file", compare=False, repr=False)
 
     @classmethod
     def load(cls) -> "Config":
         import yaml
 
         if not CONFIG_PATH.exists():
-            return cls()
+            c = cls()
+            c.ap_passphrase_source = "generated"
+            return c
         try:
             raw = yaml.load(CONFIG_PATH.read_text(), Loader=yaml_loader()) or {}
             if not isinstance(raw, dict):
@@ -236,6 +287,7 @@ class Config:
             except OSError:
                 pass
             c = cls()
+            c.ap_passphrase_source = "generated"
             c.errors.append(f"config.yaml could not be read (moved to {bad.name}); "
                             "running on defaults")
             return c
@@ -244,6 +296,7 @@ class Config:
         except Exception as e:  # noqa: BLE001 — a setting must never crash-loop the app
             log.exception("config %s: unexpected problem; using defaults", CONFIG_PATH)
             c = cls(raw=raw)
+            c.ap_passphrase_source = "generated"
             c.errors.append(f"config.yaml could not be used ({e}); running on defaults")
             return c
 
@@ -255,6 +308,7 @@ class Config:
         unusable takes its default too and is reported in `errors`.
         """
         c = cls(raw=raw)
+        c.ap_passphrase_source = "generated"  # until the file supplies one
         errors: list[str] = []
         sections: dict[str | None, dict] = {None: raw}
         for name in ("tailscale", "setup_ap"):
@@ -266,7 +320,7 @@ class Config:
             if sec is not None:
                 errors.append(f"{name}: not a section of settings; using defaults")
                 for s, key, attr, _ in _FIELDS:
-                    if s == name:
+                    if s == name and attr != "setup_ap_passphrase":
                         c.bad[_path(s, key)] = getattr(c, attr)
         for section, key, attr, check in _FIELDS:
             src = sections[section]
@@ -276,9 +330,17 @@ class Config:
             if v is None or v == "":
                 if attr in _EMPTY_MEANS_EMPTY:
                     setattr(c, attr, "")
+                    if attr == "setup_ap_passphrase":
+                        c.ap_passphrase_source = "file"  # an open hotspot, on purpose
                 continue
             s = _scalar(v)
             good = check(s) if s is not None else None
+            if good is None and attr == "setup_ap_passphrase":
+                # no shared fallback to use instead: the generated one replaces
+                # it in the file at the next save (not kept in `bad`)
+                errors.append(f"{_path(section, key)} is not valid (value hidden); "
+                              "a new one was generated")
+                continue
             if good is None:
                 if attr in _SECRET:
                     errors.append(f"{_path(section, key)} is not valid (value "
@@ -289,6 +351,8 @@ class Config:
                 c.bad[_path(section, key)] = getattr(c, attr)
                 continue
             setattr(c, attr, good)
+            if attr == "setup_ap_passphrase":
+                c.ap_passphrase_source = "file"
         c.known_networks = _load_networks(raw.get("known_networks"), errors, c)
         for e in errors:
             log.error("config %s: %s", CONFIG_PATH, e)
@@ -329,7 +393,16 @@ class Config:
             f.write(yaml.safe_dump(payload, sort_keys=False, allow_unicode=True))
             f.flush()
             os.fsync(f.fileno())
+        # written as root (apconf.py in the hotspot unit, install.sh): keep the
+        # owner the file (or its directory) has, so the service user can still
+        # read it. As that user this is a no-op.
+        try:
+            st = os.stat(CONFIG_PATH if CONFIG_PATH.exists() else CONFIG_DIR)
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass
         os.replace(tmp, CONFIG_PATH)
+        self.ap_passphrase_source = "file"
 
     def add_network(self, ssid: str, password: str) -> None:
         import datetime
@@ -376,3 +449,25 @@ def _load_networks(v, errors: list[str], c: Config) -> dict[str, KnownNetwork]:
         else:
             errors.append(f"known_networks.{ssid}: not usable; ignored")
     return nets
+
+
+def ensure_ap_passphrase(c: Config) -> str:
+    """Give the box its own hotspot passphrase, saved in config.yaml.
+
+    Returns what happened, for install.sh's log and the app's:
+      "kept"              a passphrase set in the file (by the user or earlier)
+      "open"              `passphrase: ""`: an open hotspot, on purpose
+      "generated"         the file had none (or an unusable one): new one saved
+      "replaced_default"  the file still had the old shared passphrase
+    Never touches a usable value other than the old shared one.
+    """
+    if c.ap_passphrase_source == "file":
+        if c.setup_ap_passphrase == "":
+            return "open"
+        if c.setup_ap_passphrase != OLD_SHARED_PASSPHRASE:
+            return "kept"
+        c.setup_ap_passphrase = generate_passphrase()
+        c.save()
+        return "replaced_default"
+    c.save()
+    return "generated"

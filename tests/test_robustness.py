@@ -22,7 +22,8 @@ sys.path.insert(0, str(ROOT / "src" / "control_app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import state as S
-from test_portal import A, FakeCdp, FakeTs, FakeWifi, obs, on  # noqa: F401 — A is a fixture
+from test_portal import (A, FakeCdp, FakeTs, FakeWifi, http_request,  # noqa: F401 — A is a fixture
+                         obs, on)
 
 
 def cp(cmd, rc=0, out="", err=""):
@@ -53,7 +54,6 @@ def write(C, text):
     ("jellyfin_url: ftp://x\n", "jellyfin_url", "http://jellyfin.home.ts.net:8096"),
     ("jellyfin_address: not-an-ip\n", "jellyfin_address", ""),
     ("wifi_country: USA\n", "wifi_country", ""),
-    ("setup_ap:\n  passphrase: short\n", "setup_ap_passphrase", "piellyboxsetup"),
     ("setup_ap:\n  ip: 999.1.1.1\n", "setup_ap_ip", "192.168.4.1"),
     ("setup_ap: [a]\n", "setup_ap_ssid", "PiellyBox-Setup"),
     ("portal_probe_url: https://x/\n", "portal_probe_url",
@@ -83,7 +83,7 @@ def test_secret_values_never_reach_errors_or_the_log(C, caplog, text, secret):
     assert "value hidden" in c.errors[0]
     for out in (" ".join(c.errors), caplog.text):
         assert secret not in out
-        assert "piellyboxsetup" not in out      # nor the fallback
+        assert c.setup_ap_passphrase not in out   # nor the generated replacement
 
 
 def test_auth_key_as_block_scalar_is_accepted(C):
@@ -210,7 +210,7 @@ def test_tv_gets_the_config_notice(A):
     A.cfg.errors = ["setup_ap.channel: '6a' is not valid; using 6"]
     snap = asyncio.run(A.api_state())
     assert snap["config_errors"] == A.cfg.errors
-    assert asyncio.run(A.api_get_config())["config_errors"] == A.cfg.errors
+    assert asyncio.run(A.api_get_config(http_request()))["config_errors"] == A.cfg.errors
     A.cfg.errors = []
     assert asyncio.run(A.api_state())["config_errors"] == []
 

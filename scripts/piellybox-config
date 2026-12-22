@@ -11,18 +11,24 @@
 #   sudo piellybox-config set wifi_country ES       ("" = keep the system's)
 #   sudo piellybox-config set ap_ssid MyBox-Setup
 #   sudo piellybox-config set ap_passphrase "something-long"     ("" = open)
+#   sudo piellybox-config new-ap-passphrase   (a new random one; prints it)
+#   sudo piellybox-config set ap_auto_start 60  (s without input before the
+#                                        hotspot starts itself; 0 = never)
+#   sudo piellybox-config set ap_idle_stop 600  (s an unused hotspot stays up;
+#                                        0 = until cancelled)
 #   sudo piellybox-config set portal_probe_url http://example.org/generate_204
 #                                        ("" = captive-portal detection off)
 #
 # Edits config.yaml (PIELLYBOX_CONFIG_DIR, default /etc/piellybox) — the single
 # source of truth — and restarts the control service so it picks the values up
 # (and the kiosk, when the Jellyfin address pin changes: Chromium reads it at
-# start). Hotspot settings apply the next time the hotspot starts.
+# start). Hotspot settings apply the next time the hotspot starts; a new
+# hotspot name or passphrase restarts a hotspot that is up right now.
 set -euo pipefail
 
 CFG_DIR="${PIELLYBOX_CONFIG_DIR:-/etc/piellybox}"
 SVC="piellybox-control.service"   # on the Pi; dev VM uses piellybox-dev-gui
-KEYS="jellyfin_url | jellyfin_address | home_node | ts_auth_key | wifi_country | ap_ssid | ap_passphrase | portal_probe_url"
+KEYS="jellyfin_url | jellyfin_address | home_node | ts_auth_key | wifi_country | ap_ssid | ap_passphrase | ap_auto_start | ap_idle_stop | portal_probe_url"
 
 # run python from the project venv when present (has pyyaml), else system python3
 PY=python3
@@ -31,7 +37,8 @@ for cand in /opt/piellybox/venv/bin/python "$HOME/jellybox-deploy/piellybox/.ven
 done
 
 # One python helper for every subcommand: show | get <key> | check <key> <value>
-# | set <key> <value> [<key> <value> …]  (all pairs validated, then one write).
+# | set <key> <value> [<key> <value> …]  (all pairs validated, then one write)
+# | newpass  (a new random hotspot passphrase, written and printed).
 cfg() { "$PY" -c "$CFG_PY" "$CFG_DIR" "$@"; }
 CFG_PY=$(cat <<'EOF'
 import os, re, sys, yaml
@@ -64,10 +71,29 @@ WHERE = {
     "home_node": ("tailscale", "home_node", "jellyfin"),
     "ts_auth_key": ("tailscale", "auth_key", ""),
     "ap_ssid": ("setup_ap", "ssid", "PiellyBox-Setup"),
-    "ap_passphrase": ("setup_ap", "passphrase", "piellyboxsetup"),
+    # no shared default: install.sh / the control app write one per box
+    "ap_passphrase": ("setup_ap", "passphrase", ""),
+    "ap_auto_start": ("setup_ap", "auto_start", 60),
+    "ap_idle_stop": ("setup_ap", "idle_stop", 600),
     "portal_probe_url": (None, "portal_probe_url",
                          "http://connectivitycheck.gstatic.com/generate_204"),
 }
+
+
+# Same as config.generate_passphrase (tests check they agree): 3 groups of 4
+# from lowercase letters and digits without look-alikes (0/o, 1/l/i).
+ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+
+
+def new_passphrase():
+    import secrets
+    return "-".join("".join(secrets.choice(ALPHABET) for _ in range(4)) for _ in range(3))
+
+
+def present(key):
+    section, name, _ = WHERE[key]
+    src = raw if section is None else raw.get(section)
+    return isinstance(src, dict) and name in src
 
 
 def get(key):
@@ -106,6 +132,13 @@ def clean(key, val):
                      "the system's")
     elif key == "ap_passphrase" and val and not (8 <= len(val) <= 63 and val.isascii()):
         sys.exit("ap_passphrase must be 8-63 ASCII characters, or \"\" for an open hotspot")
+    elif key in ("ap_auto_start", "ap_idle_stop"):
+        try:
+            val = int(val.strip())
+        except ValueError:
+            val = -1
+        if not 0 <= val <= 86400:
+            sys.exit(f"{key} must be a number of seconds (0-86400; 0 = off)")
     elif key == "ap_ssid" and not 1 <= len(val.encode()) <= 32:
         sys.exit("ap_ssid must be 1-32 bytes")
     elif key == "home_node" and not val:
@@ -130,16 +163,27 @@ if mode == "show":
     print(f"ts_auth_key   : {'set (used on next connect)' if get('ts_auth_key') else 'not set'}")
     print(f"wifi_country  : {get('wifi_country') or '(none: the system setting is kept)'}")
     print(f"ap_ssid       : {get('ap_ssid')}")
-    print(f"ap_passphrase : {get('ap_passphrase') or '(open hotspot)'}")
+    if not present("ap_passphrase"):
+        pw = "(none yet: the control app makes one for this box when it starts)"
+    else:
+        pw = get("ap_passphrase") or "(open hotspot)"
+    print(f"ap_passphrase : {pw}")
+    print(f"ap_auto_start : {get('ap_auto_start')} s   (no input -> hotspot starts; 0 = never)")
+    print(f"ap_idle_stop  : {get('ap_idle_stop')} s   (unused hotspot stops; 0 = never)")
     print(f"portal_probe_url: {get('portal_probe_url') or '(captive-portal detection off)'}")
 elif mode == "get":
     if args[0] not in WHERE:
         sys.exit(f"unknown key: {args[0]}")
     print(get(args[0]))
+elif mode == "gen":
+    print(new_passphrase())
 elif mode == "check":
     print(clean(args[0], args[1]))
-elif mode == "set":
-    pairs = [(k, clean(k, v)) for k, v in zip(args[0::2], args[1::2])]
+elif mode in ("set", "newpass"):
+    if mode == "newpass":
+        pairs = [("ap_passphrase", new_passphrase())]
+    else:
+        pairs = [(k, clean(k, v)) for k, v in zip(args[0::2], args[1::2])]
     for key, val in pairs:
         section, name, _ = WHERE[key]
         if section is None:
@@ -162,8 +206,11 @@ elif mode == "set":
     except OSError:
         pass
     os.replace(tmp, p)
+    if mode == "newpass":
+        print(pairs[0][1])
     for key, val in pairs:
-        print(f"set {key}" + ("" if key in ("ts_auth_key", "ap_passphrase") else f" = {val}"))
+        if mode == "set":
+            print(f"set {key}" + ("" if key in ("ts_auth_key", "ap_passphrase") else f" = {val}"))
 else:
     sys.exit(f"bad mode {mode}")
 EOF
@@ -192,6 +239,16 @@ apply_changes() {
   # dies of SIGPIPE, and under pipefail the test is false on a box with many
   # units (a real Pi) — the restart was silently skipped.
   if [ -n "$(systemctl list-unit-files 'piellybox*' --no-legend 2>/dev/null)" ]; then
+    case "$changed" in
+      *" ap_passphrase "*|*" ap_ssid "*)
+        # a hotspot up right now would keep the old name/passphrase while the
+        # TV shows the new one: restart it (its dnsmasq follows), so it
+        # re-renders its config from the file
+        if systemctl is-active --quiet piellybox-hostapd.service; then
+          echo "restarting the setup hotspot with the new settings …"
+          systemctl restart piellybox-hostapd.service || true
+        fi ;;
+    esac
     for s in "$SVC" piellybox-dev-gui.service; do
       if systemctl is-active --quiet "$s"; then
         echo "restarting $s …"
@@ -242,6 +299,10 @@ case "$cmd" in
     cfg set "$key" "$3"
     apply_changes "$key"
     ;;
+  new-ap-passphrase)
+    cfg newpass | head -n1 | sed 's/^/new setup hotspot passphrase: /'
+    apply_changes ap_passphrase
+    ;;
   setup)
     [ -t 0 ] || { echo "setup is interactive — run it in a terminal (or use 'set')" >&2; exit 1; }
     echo "PiellyBox setup — press Enter to keep the value in [brackets]."
@@ -264,11 +325,16 @@ case "$cmd" in
     case "$yn" in
       [yY]*)
         ask ap_ssid "Hotspot name"
+        ask ap_auto_start "Seconds without input before the hotspot starts by itself (0 = never)"
         cur_pw="$(cfg get ap_passphrase)"
         while true; do
-          read -r -p "Hotspot password, 8-63 characters; 'open' for none [${cur_pw:-open}]: " ans || ans=""
+          read -r -p "Hotspot password, 8-63 characters; 'new' for a random one, 'open' for none [${cur_pw:-open}]: " ans || ans=""
           [ -n "$ans" ] || break
           [ "$ans" = open ] && ans=""
+          if [ "$ans" = new ]; then
+            ans="$(cfg gen)"
+            echo "new hotspot password: $ans"
+          fi
           if val="$(cfg check ap_passphrase "$ans")"; then
             [ "$val" = "$cur_pw" ] || CHANGES+=(ap_passphrase "$val")
             break
@@ -282,6 +348,6 @@ case "$cmd" in
     apply_changes "${keys[@]}"
     ;;
   *)
-    echo "usage: piellybox-config show | get <key> | setup | set <$KEYS> <value>" >&2
+    echo "usage: piellybox-config show | get <key> | setup | new-ap-passphrase | set <$KEYS> <value>" >&2
     exit 1;;
 esac

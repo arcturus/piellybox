@@ -41,7 +41,14 @@ class WifiManager:
         self.ap_ssid = ap_ssid
         self.ap_ip = ap_ip
         self.port = port  # control-app port the phone must hit on the hotspot
-        self._ap_on = False  # tracked so observe() can tell the TV to show pairing
+        # what start_ap/stop_ap last did. Only the answer where systemctl is
+        # not there (dev box); otherwise is_ap_on() asks systemd.
+        self._ap_on = False
+        # is_ap_on() cache: (monotonic time, answer) — one systemctl per poll
+        self._ap_state: tuple[float, bool] | None = None
+        # why the last connect() failed: "" | not_found | wrong_password |
+        # failed (see classify_connect_error); read by the pairing retry
+        self.last_error = ""
         # last successful scan: a single radio can't scan while it is the AP,
         # so the pairing page is served the list from just before AP mode.
         self.last_scan: list[WifiAp] = []
@@ -81,7 +88,7 @@ class WifiManager:
         """Live scan. Returns sorted by signal desc, empty SSIDs dropped."""
         if not self.is_available():
             return []
-        if self._ap_on:
+        if self.is_ap_on():
             return list(self.last_scan)  # radio is busy being the hotspot
         p = self._run(
             "nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY,FREQ", "device", "wifi", "list"
@@ -133,6 +140,7 @@ class WifiManager:
         kept in NetworkManager's memory only (`connection add save no`), so
         nothing is written to disk and it is gone after a reboot.
         """
+        self.last_error = ""
         if not self.is_available():
             return False
         self._forget_profiles_cache()
@@ -148,6 +156,7 @@ class WifiManager:
         if names and not password and ssid not in self._open_ssids():
             # a profile we can't replace: we have no credentials of our own
             # (never delete a working-elsewhere profile for nothing)
+            self.last_error = classify_connect_error(p.stdout + p.stderr)
             return False
         # (re)create our own profile (named after the SSID) so new credentials
         # replace stale ones. Other profiles for this SSID (Imager's
@@ -168,6 +177,7 @@ class WifiManager:
         else:
             p = self._run_priv("nmcli", "device", "wifi", "connect", ssid, timeout=60)
         if p.returncode != 0:
+            self.last_error = classify_connect_error(p.stdout + p.stderr)
             return False
         self._drop_stale_profiles([n for n in names if n != ssid])
         return True
@@ -205,9 +215,11 @@ class WifiManager:
             "con-name", ssid, "ssid", ssid, *sec,
         )
         if p.returncode != 0:
+            self.last_error = classify_connect_error(p.stdout + p.stderr)
             return False
         p = self._run_priv("nmcli", "connection", "up", "id", ssid, timeout=60)
         if p.returncode != 0:
+            self.last_error = classify_connect_error(p.stdout + p.stderr)
             # leave nothing behind, not even in memory
             self._run_priv("nmcli", "connection", "delete", "id", ssid)
             return False
@@ -270,21 +282,56 @@ class WifiManager:
                 # don't show a QR for a hotspot that isn't there
                 self.stop_ap()
                 return False
-        self._ap_on = True
+        self._set_ap(True)
         return True
 
     def stop_ap(self) -> bool:
+        """Stop the hotspot units, whoever started them.
+
+        Always asks systemd to stop both units (stopping a stopped unit is
+        fine), so this also works after a control-app restart left a hotspot
+        running that this process never started.
+        """
         if not self.is_available():
             return False
         ok = True
         for unit in reversed(self.AP_UNITS):
             ok = self._run_priv("systemctl", "stop", unit).returncode == 0 and ok
         self._run_priv("nmcli", "radio", "wifi", "on")
-        self._ap_on = False
+        self._set_ap(False)
         return ok
 
+    AP_STATE_TTL = 2.0  # s; asked several times per 3 s poll
+
+    def _set_ap(self, on: bool) -> None:
+        self._ap_on = on
+        self._ap_state = (time.monotonic(), on)
+
     def is_ap_on(self) -> bool:
-        return self._ap_on
+        """Is the setup hotspot up? Read from systemd, not remembered.
+
+        `systemctl is-active piellybox-hostapd.service` (no sudo needed):
+        "active" or "activating" = up. So a hostapd that exited on its own
+        takes the TV off the pairing screen at the next poll, and one left
+        running by an earlier control-app process is seen (and can be
+        cancelled). Cached for AP_STATE_TTL. Where systemctl cannot answer (a
+        dev box) the last start_ap/stop_ap result is used.
+        """
+        if not self.is_available():
+            return self._ap_on
+        now = time.monotonic()
+        if self._ap_state is not None and now - self._ap_state[0] < self.AP_STATE_TTL:
+            return self._ap_state[1]
+        p = self._run("systemctl", "is-active", self.AP_UNITS[0], timeout=5)
+        state = p.stdout.strip()
+        if state in ("active", "activating", "reloading"):
+            on = True
+        elif state in ("inactive", "failed", "deactivating", "unknown"):
+            on = False
+        else:
+            on = self._ap_on  # systemctl missing or unreadable answer
+        self._ap_state = (now, on)
+        return on
 
     def qr_payload(self) -> str:
         """URL a phone camera can scan to open the pairing page on the AP.
@@ -294,6 +341,46 @@ class WifiManager:
         """
         port = "" if self.port == 80 else f":{self.port}"
         return f"http://{self.ap_ip}{port}/pair"
+
+
+def wifi_join_payload(ssid: str, passphrase: str) -> str:
+    """QR text that lets a phone camera join the hotspot without typing.
+
+    The de-facto format (ZXing, read by the Android and iOS cameras):
+    `WIFI:T:WPA;S:<ssid>;P:<passphrase>;;`, or `T:nopass` without a
+    passphrase. Backslash, ';', ',', ':' and '"' inside a value are escaped
+    with a backslash.
+    """
+    def esc(v: str) -> str:
+        return re.sub(r'([\\;,:"])', r"\\\1", v)
+
+    if not passphrase:
+        return f"WIFI:T:nopass;S:{esc(ssid)};;"
+    return f"WIFI:T:WPA;S:{esc(ssid)};P:{esc(passphrase)};;"
+
+
+# connect() failure reasons, from nmcli's error text
+NOT_FOUND = "not_found"
+WRONG_PASSWORD = "wrong_password"
+FAILED = "failed"
+
+
+def classify_connect_error(text: str) -> str:
+    """Why an nmcli connect failed: not_found | wrong_password | failed.
+
+    nmcli says "No network with SSID '…' found" (or, for `connection up`,
+    "The Wi-Fi network could not be found") when the network is not in its
+    scan list; "Secrets were required, but not provided" when the network
+    turned the password down (WPA handshake failed, no agent to ask again),
+    and "802-11-wireless-security.psk: property is invalid" for a password
+    that cannot be one (WPA needs 8-63 characters).
+    """
+    t = text.lower()
+    if "secrets were required" in t or ("property is invalid" in t and "psk" in t):
+        return WRONG_PASSWORD
+    if "no network with ssid" in t or "could not be found" in t:
+        return NOT_FOUND
+    return FAILED
 
 
 _UNESCAPED_COLON = re.compile(r"(?<!\\):")

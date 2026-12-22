@@ -185,9 +185,11 @@ long as the box holds a tailnet IP.
 ![error](docs/screenshots/error.png)
 
 **Phone pairing** — a new secured network needs a passphrase: PiellyBox flips into
-its own `PiellyBox-Setup` hotspot (WPA2 by default; its password is shown on the TV) and shows
-a QR on the TV; the phone joins it and types the target network's password on its
-real keyboard (no assumptions about the phone's own network).
+its own `PiellyBox-Setup` hotspot (WPA2 with a password of its own, shown on the TV)
+and shows two QR codes on the TV: one to join the hotspot, one for the setup page; the
+phone types the target network's password on its real keyboard (no assumptions about
+the phone's own network). With no network and nothing pressed for 60 s, the box
+starts this by itself. (The screenshot below shows the earlier one-QR layout.)
 ![pairing](docs/screenshots/pairing.png)
 
 **Captive portal** — the WiFi is up but the network wants its sign-in page
@@ -239,9 +241,12 @@ reboots.
 
 ## Password entry (no keyboard) — hotspot pairing
 
-When a new secured network needs a passphrase, the Pi flips into its own WPA2
-access point (`PiellyBox-Setup`, passphrase `piellyboxsetup` by default, shown on
-the TV). You join it with your phone, open the setup page (QR shown on the TV, or
+When a new secured network needs a passphrase — or the box has no network and
+nobody has pressed anything for 60 s — the Pi flips into its own WPA2 access point
+(`PiellyBox-Setup`). Its passphrase is random and different on every box (made at
+install, or on the flashable image's first boot) and shown on the TV in large
+letters, next to a QR code that joins the phone to it without typing. You join it
+with your phone, open the setup page (second QR on the TV, or
 `http://192.168.4.1:8080/pair`), pick the target SSID from the scan taken just
 before the hotspot came up, and type the password on the phone's real keyboard.
 The box then drops the hotspot and the result appears on the TV. No assumptions
@@ -250,7 +255,8 @@ connects directly, no pairing.)
 
 The hotspot's name, passphrase and address come from `setup_ap.*` in
 `/etc/piellybox/config.yaml` — the same values the TV shows; an empty
-passphrase makes it an open hotspot. See
+passphrase makes it an open hotspot, and `sudo piellybox-config
+new-ap-passphrase` makes a new one. See
 [`docs/usage.md`](docs/usage.md#changing-settings).
 
 ## Layout
@@ -335,10 +341,15 @@ Current behaviour, stated plainly, and what would change it:
   cloning. The sign-in page is shown through Chromium's DevTools connection;
   without it the page cannot be opened. *Future:* verification on real
   networks.
-- **Fixed default hotspot passphrase.** The setup hotspot uses
-  `piellyboxsetup` unless you change `setup_ap.passphrase` in `config.yaml`
-  (`sudo piellybox-config set ap_passphrase …`). *Future:* a per-device
-  passphrase.
+- **Per-box hotspot passphrase, automatic hotspot: not yet verified on real
+  hardware.** Each box makes its own random hotspot passphrase at install
+  (a box upgraded from the old shared default gets a new one); the TV shows it
+  with a WiFi-join QR code, and only the TV's own page can read it from the
+  API. With no network and no input for 60 s the hotspot starts by itself, and
+  an unused one stops after 10 minutes. These, the pairing retry and the
+  *wrong password* / *network not found* messages have run in tests and the
+  dev environment only — not yet on a Pi, with an iOS phone, or a phone
+  camera scanning the join code.
 - **Partly verified on real hardware.** On a Pi 4 with Raspberry Pi OS Lite
   (64-bit, trixie): `install.sh` from a checkout, the bare-X kiosk, WiFi →
   Tailscale → Jellyfin end to end, the phone remote, the TV remote's arrows

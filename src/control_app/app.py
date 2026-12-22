@@ -5,7 +5,9 @@ Serves:
   /ws          WebSocket live state for the SPA
   /pair        phone-pairing page (served from the setup AP)
   /api/pair    POST {ssid, password} -> connect + remember
-  /api/config  GET/PUT jellyfin_url, device_name, ts_auth_key
+  /api/config  GET/PUT jellyfin_url, device_name, ts_auth_key (the hotspot
+               passphrase only to the local kiosk, see _from_kiosk)
+  /api/qr/hotspot  QR to join the setup hotspot (local kiosk only)
   /remote      phone touchpad/keyboard page, driven over /ws-remote
   /api/portal/{open,close}  show / leave a captive portal's sign-in page
 
@@ -17,6 +19,7 @@ hotspot (192.168.4.1:8080) and /remote on the LAN.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
@@ -25,15 +28,15 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 import qrcode
 
-from config import Config
+from config import Config, ensure_ap_passphrase
 from state import StateMachine, Observation, State, MachineState
 from tailscale import TailscaleManager
-from wifi import WifiManager
+from wifi import WRONG_PASSWORD, WifiManager, wifi_join_payload
 import input_bridge
 import jellyfin
 from pointer import PointerRouter, CDP_KEYS as _CDP_KEYS
@@ -43,6 +46,16 @@ PORT = int(os.environ.get("PIELLYBOX_PORT", "8080"))
 log = logging.getLogger("piellybox.app")
 
 cfg = Config.load()
+if cfg.ap_passphrase_source != "file":
+    # no passphrase in config.yaml (install.sh normally writes one): make this
+    # box's own now and save it, so the TV shows what hostapd will use. Never
+    # a shared fallback.
+    try:
+        ensure_ap_passphrase(cfg)
+        log.warning("config.yaml had no usable setup hotspot passphrase: "
+                    "generated one for this box and saved it")
+    except OSError as e:
+        log.error("could not save the generated setup hotspot passphrase: %s", e)
 wifi = WifiManager(ap_ssid=cfg.setup_ap_ssid, ap_ip=cfg.setup_ap_ip, port=PORT)
 ts = TailscaleManager(hostname=cfg.ts_hostname)
 
@@ -143,12 +156,40 @@ _profile_failed: set[str] = set()
 _connecting = False
 # tailscale auth key we already tried (don't burn CPU retrying a bad key)
 _ts_key_tried: str | None = None
+# the connect for the network in wifi_connecting: its SSID, when the last try
+# ended (monotonic) and why it failed ("" = no failure yet). The poller retries
+# "not found" / other failures until the state machine's 60 s window ends;
+# a wrong password ends the attempt at once (state.transition).
+_try: dict = {"ssid": None, "at": 0.0, "error": ""}
+RETRY_SEEN_S = 3.0    # retry this soon once the network shows up in a scan
+RETRY_BLIND_S = 10.0  # otherwise (the scan list may lag behind)
+# networks whose password was just turned down: picking one on the TV goes to
+# phone pairing (a new password) instead of trying the stored one again
+_bad_password: set[str] = set()
+# the network last sent from the pairing page with "remember" on: a wrong
+# password for it is taken out of config.yaml again
+_paired_ssid: str | None = None
+# last TV-remote / phone input (monotonic): the setup hotspot starts by itself
+# after cfg.setup_ap_auto_start seconds without any (see _hotspot_keeper_tick)
+_last_input = time.monotonic()
+# when the setup hotspot was first seen up (monotonic), for setup_ap.idle_stop
+_ap_since: float | None = None
+# no automatic hotspot start before this (monotonic): set when one failed or
+# when the hotspot just went down
+_auto_ap_after = 0.0
+
+
+def _note_input() -> None:
+    """Someone is using the box (TV remote, phone, pairing page)."""
+    global _last_input
+    _last_input = time.monotonic()
 
 
 def _new_attempt() -> None:
     """A user asked for a (re)connect: forget what was tried before."""
     global _attempt, _probe_last, _ts_key_tried
     _attempt = None
+    _try.update(ssid=None, at=0.0, error="")
     _failed.clear()
     _probe_last = (None, 0.0, "full")  # re-probe for a captive portal now
     # a first join that failed (e.g. tried before DHCP had finished) gets
@@ -157,8 +198,10 @@ def _new_attempt() -> None:
 
 
 def _password_for(ssid: str) -> str:
+    # a "remember off" password stays in memory for the retries of its
+    # attempt; dropped when it worked or was turned down
     if ssid in _pending_pw:
-        return _pending_pw.pop(ssid)
+        return _pending_pw[ssid]
     net = cfg.known_networks.get(ssid)
     return net.password if net else ""
 
@@ -178,6 +221,50 @@ def _wifi_connect(ssid: str) -> bool:
     if not ok and ssid not in cfg.known_networks and ssid not in _unsaved:
         _profile_failed.add(ssid)
     return ok
+
+
+def _try_connect(ssid: str) -> None:
+    """One connect try for the network the TV waits for; records why it failed."""
+    _try.update(ssid=ssid, at=time.monotonic(), error="")
+    if _wifi_connect(ssid):
+        return
+    err = getattr(wifi, "last_error", "") or "failed"
+    _try.update(at=time.monotonic(), error=err)
+    log.warning("wifi connect to %r failed (%s)", ssid, err)
+    if err == WRONG_PASSWORD:
+        _wrong_password(ssid)
+
+
+def _retry_due(ssid: str) -> bool:
+    """Try again? Not after a wrong password; soon once the network is in the
+    scan (the poller scans every tick while offline), otherwise now and then."""
+    if _try["ssid"] != ssid or _try["error"] in ("", WRONG_PASSWORD):
+        return False
+    seen = any(a.ssid == ssid for a in wifi.last_scan)
+    return time.monotonic() - _try["at"] >= (RETRY_SEEN_S if seen else RETRY_BLIND_S)
+
+
+def _wrong_password(ssid: str) -> None:
+    """The network turned the password down: don't keep using it."""
+    global _paired_ssid
+    _bad_password.add(ssid)
+    _pending_pw.pop(ssid, None)
+    if ssid == _paired_ssid:
+        # just typed on the pairing page with "remember" on: don't keep a
+        # password that never worked in config.yaml
+        _paired_ssid = None
+        if ssid in cfg.known_networks:
+            cfg.forget_network(ssid)
+
+
+def _connected(ssid: str) -> None:
+    """The network the TV waited for is up."""
+    global _paired_ssid
+    _pending_pw.pop(ssid, None)
+    _bad_password.discard(ssid)
+    if ssid == _paired_ssid:
+        _paired_ssid = None
+    _try.update(ssid=None, at=0.0, error="")
 
 
 def _wifi_busy() -> bool:
@@ -211,10 +298,16 @@ def _observe_with_side_effects() -> Observation:
         # also when another network is still active (re-pick while online)
         if obs.active_ssid == cur.ssid:
             _attempt = None
+            _connected(cur.ssid)
         elif _attempt != cur.ssid:
             _attempt = cur.ssid
-            if not _wifi_connect(cur.ssid):
-                log.warning("wifi connect to %r failed", cur.ssid)
+            _try_connect(cur.ssid)
+        elif _retry_due(cur.ssid):
+            # e.g. right after the pairing hotspot stopped, NetworkManager's
+            # scan list does not have the network yet: "not found"
+            _try_connect(cur.ssid)
+        # the pure state machine turns this into the TV's error screen
+        obs.connect_error = _try["error"] if _try["ssid"] == cur.ssid else ""
     elif obs.wifi_connected:
         _attempt = None
         _failed.clear()
@@ -329,12 +422,79 @@ async def _adopt_kiosk_page() -> None:
         _portal_open = True
 
 
+async def _start_ap_now(ssid: str | None = None) -> bool:
+    """Start the setup hotspot and put the TV on the pairing screen."""
+    if not await asyncio.to_thread(wifi.start_ap):
+        return False
+    sm.hold_picker = False
+    sm.cur = MachineState(state=State.WIFI_NEEDED, ssid=ssid, ap_on=True)
+    sm._publish()             # TV flips to the QR/pairing screen now
+    return True
+
+
+async def _hotspot_keeper_tick() -> None:
+    """Start the setup hotspot when nobody can reach the box; stop an unused one.
+
+    - Auto start: offline, on the picker (or a WiFi error screen), and no
+      TV-remote / phone input for setup_ap.auto_start seconds -> start the
+      hotspot, so a phone can set the box up without the TV remote. Input
+      restarts the countdown; it does not cancel it.
+    - Idle stop: a hotspot with no input and no request from a phone for
+      setup_ap.idle_stop seconds is stopped and the box scans again (a known
+      network back in range is joined). Otherwise an automatic hotspot would
+      hold the radio for ever: the watchdog leaves it alone.
+    Works from the last poll's state; no shell-out unless it acts.
+    """
+    global _ap_since, _auto_ap_after
+    now = time.monotonic()
+    cur, obs = sm.cur, sm._obs
+    if cur.ap_on:
+        if _ap_since is None:
+            _ap_since = now   # also a hotspot left running by an earlier process
+        idle = cfg.setup_ap_idle_stop
+        if idle and now - max(_ap_since, _last_input) >= idle:
+            log.info("setup hotspot unused for %d s: stopping it, looking for "
+                     "networks again", idle)
+            await asyncio.to_thread(wifi.stop_ap)
+            _ap_since = None
+            _new_attempt()
+            sm.force_scan()
+        return
+    wait = cfg.setup_ap_auto_start
+    if _ap_since is not None:
+        # it just went down (cancelled, paired, or hostapd exited): a full
+        # quiet period again before an automatic start, so a hostapd that
+        # keeps dying is not restarted every few seconds
+        _ap_since = None
+        _auto_ap_after = now + wait
+    if (not wait or obs is None or obs.wifi_connected or _connecting
+            or sm.hold_picker or now < _auto_ap_after
+            or cur.state not in (State.WIFI_NEEDED, State.ERROR)):
+        return
+    if now - _last_input < wait or time.time() - cur.updated < wait:
+        return
+    log.info("no input for %d s and no network: starting the setup hotspot", wait)
+    if not await _start_ap_now():
+        log.warning("could not start the setup hotspot automatically")
+        _auto_ap_after = now + wait
+
+
+async def _hotspot_keeper() -> None:
+    while True:
+        await asyncio.sleep(1.0)
+        try:
+            await _hotspot_keeper_tick()
+        except Exception:  # noqa: BLE001
+            log.exception("hotspot keeper failed")
+
+
 def _key_sink(ev: input_bridge.KeyEvent) -> None:
     """Remote keys (CEC / phone) on their way to the browser.
 
     While a sign-in page is on screen, Home leaves it; every other key goes to
     the page so its form can be used.
     """
+    _note_input()
     if _portal_open and ev.key == "home":
         if ev.pressed and _loop is not None:
             asyncio.run_coroutine_threadsafe(portal_close(), _loop)
@@ -356,6 +516,12 @@ def _snap(d: dict) -> dict:
     snap["home_node"] = home_node()
     snap["config_errors"] = list(cfg.errors)
     snap["wifi_busy"] = _wifi_busy()
+    # seconds without input before the setup hotspot starts itself, when it
+    # would (offline, picker not held open): the TV picker says so. 0 = not.
+    obs = sm._obs
+    offline = not (obs is not None and obs.wifi_connected)
+    snap["ap_auto_start"] = (cfg.setup_ap_auto_start
+                             if offline and not sm.hold_picker else 0)
     return snap
 
 
@@ -393,6 +559,48 @@ def _publish_rptr() -> None:
 app = FastAPI(title="PiellyBox control")
 
 
+def _loopback(host: str | None) -> bool:
+    try:
+        ip = ipaddress.ip_address(host or "")
+    except ValueError:
+        return host == "localhost"
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
+
+
+def _own_origins() -> set[str]:
+    return {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}", f"http://[::1]:{PORT}"}
+
+
+def _from_kiosk(request: Request) -> bool:
+    """The request comes from the TV's own PiellyBox page (epic #1's rule).
+
+    Loopback alone is not enough: pages from other sites shown in the kiosk
+    (captive-portal sign-in pages, Jellyfin) also connect from loopback. A
+    browser marks those: an `Origin` that is not the PiellyBox UI's, or
+    `Sec-Fetch-Site` other than same-origin / none. Chromium sends no Origin
+    on a same-origin GET, so its absence is fine; a request with neither
+    header is a local program, not a web page.
+    """
+    if not _loopback(request.client.host if request.client else None):
+        return False
+    origin = request.headers.get("origin")
+    if origin is not None and origin not in _own_origins():
+        return False
+    site = request.headers.get("sec-fetch-site")
+    return site is None or site in ("same-origin", "none")
+
+
+@app.middleware("http")
+async def _count_remote_requests(request: Request, call_next):
+    # a phone on the pairing page (or the LAN) counts as someone using the
+    # box: keeps an unused setup hotspot from being stopped under it
+    if not _loopback(request.client.host if request.client else None):
+        _note_input()
+    return await call_next(request)
+
+
 @app.on_event("startup")
 async def _start() -> None:
     global _loop
@@ -401,6 +609,7 @@ async def _start() -> None:
     await sm.start()
     asyncio.create_task(_cdp_watcher())
     asyncio.create_task(_portal_keeper())
+    asyncio.create_task(_hotspot_keeper())
 
 
 async def _cdp_watcher() -> None:
@@ -526,6 +735,8 @@ async def ws_state(socket: WebSocket) -> None:
 
 def _known(ssid: str, profiles: dict | None = None) -> bool:
     """PiellyBox can join this network without asking for a password."""
+    if ssid in _bad_password:
+        return False  # its stored password was just turned down: ask the phone
     if ssid in cfg.known_networks:
         return True
     if profiles is None:
@@ -547,7 +758,12 @@ async def handle_action(raw: str) -> dict | None:
         return None
     if not isinstance(msg, dict):
         return None
+    _note_input()  # any action from the TV page (key, click) is someone there
     t = msg.get("type")
+    if t == "activity":
+        # a key press on the TV page that is no action of its own (arrows in
+        # the picker): only restarts the hotspot countdown
+        return None
     if t == "portal_open":
         # the page unloads when this works, so only failure needs a reply
         if not await portal_open():
@@ -564,10 +780,8 @@ async def handle_action(raw: str) -> dict | None:
         known = await asyncio.to_thread(_known, ssid)
         if known or (seen is not None and not seen.secured):
             sm.request_connect(ssid)  # poller performs the actual connect
-        elif await asyncio.to_thread(wifi.start_ap):
-            sm.hold_picker = False
-            sm.cur = MachineState(state=State.WIFI_NEEDED, ssid=ssid, ap_on=True)
-            sm._publish()             # TV flips to the QR/pairing screen now
+        elif await _start_ap_now(ssid):
+            pass
         else:
             sm.cur = MachineState(state=State.ERROR, ssid=ssid,
                                   error_step="could not start the setup hotspot")
@@ -647,11 +861,33 @@ async def api_qr(text: str = "") -> Response:
     return Response(content=buf.getvalue(), media_type="image/png")
 
 
+@app.get("/api/qr/hotspot")
+async def api_qr_hotspot(request: Request) -> Response:
+    """QR a phone camera scans to join the setup hotspot (WIFI:… payload).
+
+    It holds the passphrase, so only the TV's own page gets it; rendered here
+    rather than passed in /api/qr?text=, which would put the passphrase in the
+    access log.
+    """
+    import io
+
+    if not _from_kiosk(request):
+        return Response(status_code=403)
+    buf = io.BytesIO()
+    qrcode.make(wifi_join_payload(cfg.setup_ap_ssid, cfg.setup_ap_passphrase)).save(
+        buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
 async def _finish_pairing(ssid: str) -> None:
     # let the HTTP response reach the phone before its hotspot disappears
     await asyncio.sleep(1.0)
     # wlan0 can't join a network while it is the AP: tear the AP down first
     await asyncio.to_thread(wifi.stop_ap)
+    # NetworkManager has the radio back: let it scan before the first try
+    # (the poller retries a "not found" within the attempt window anyway)
+    await asyncio.to_thread(wifi.scan)
     # route the connect through the state machine: the poller fires it and the
     # TV shows the "Connecting to <ssid>" overlay instead of the QR screen.
     _new_attempt()
@@ -665,9 +901,12 @@ _bg_tasks: set[asyncio.Task] = set()
 async def api_pair(p: PairPayload) -> JSONResponse:
     """Accept credentials from the phone. The connect itself happens after the
     hotspot is down, so the result is reported on the TV, not to the phone."""
+    global _paired_ssid
     if not p.ssid:
         return JSONResponse({"ok": False, "error": "ssid required"}, status_code=400)
     _profile_failed.discard(p.ssid)  # new credentials: try them
+    _bad_password.discard(p.ssid)
+    _paired_ssid = p.ssid if p.remember else None
     if p.remember:
         _unsaved.discard(p.ssid)
         await asyncio.to_thread(cfg.add_network, p.ssid, p.password)
@@ -702,8 +941,8 @@ class ConfigPayload(BaseModel):
 
 
 @app.get("/api/config")
-async def api_get_config() -> dict:
-    return {
+async def api_get_config(request: Request) -> dict:
+    out = {
         "jellyfin_url": cfg.jellyfin_url,
         "jellyfin_address": cfg.jellyfin_address,
         "device_name": cfg.device_name,
@@ -712,11 +951,16 @@ async def api_get_config() -> dict:
         "known_networks": list(cfg.known_networks.keys()),
         "ap_ssid": cfg.setup_ap_ssid,
         "ap_ip": cfg.setup_ap_ip,
-        "ap_passphrase": cfg.setup_ap_passphrase,
+        "ap_open": not cfg.setup_ap_passphrase,  # visible to anyone in range anyway
         "pair_url": wifi.qr_payload(),
         "remote_url": _remote_url(),
         "config_errors": list(cfg.errors),
     }
+    # the hotspot passphrase is the only thing between a stranger nearby and
+    # the pairing page: only the TV's own page gets it (#4, until #1)
+    if _from_kiosk(request):
+        out["ap_passphrase"] = cfg.setup_ap_passphrase
+    return out
 
 
 def _remote_url() -> str | None:
@@ -804,6 +1048,7 @@ async def ws_remote(socket: WebSocket) -> None:
 
 
 async def _remote_event(msg: dict, raw: str) -> bool:
+    _note_input()
     t = msg.get("type")
     if t == "move":
         return await pointer.adispatch(

@@ -57,6 +57,9 @@ class Observation:
     # TailscaleManager.login_state(): "" | key_expired | needs_login |
     # needs_approval — why the node is off the tailnet, if it's a login problem
     ts_login: str = ""
+    # why the connect to the network asked for (wifi_connecting) failed so
+    # far: "" | not_found | wrong_password | failed (wifi.classify_connect_error)
+    connect_error: str = ""
 
 
 @dataclass
@@ -111,11 +114,14 @@ def transition(
             cur.ssid is None or obs.active_ssid == cur.ssid
         ):
             return _online(obs)
+        if obs.connect_error == "wrong_password":
+            # retrying won't help: say so now, not after the 60 s timeout
+            return _go(State.ERROR, ssid=cur.ssid, error_step="wrong password", obs=obs)
         if time.time() - cur.updated > stuck_timeout:
-            return _go(
-                State.ERROR, ssid=cur.ssid,
-                error_step="wifi connect timed out", obs=obs,
-            )
+            # the app retries "not found" / other failures until here
+            step = ("network not found" if obs.connect_error == "not_found"
+                    else "wifi connect timed out")
+            return _go(State.ERROR, ssid=cur.ssid, error_step=step, obs=obs)
         return _stamp(cur, obs)  # give the connect attempt a moment
 
     if s == State.PORTAL:

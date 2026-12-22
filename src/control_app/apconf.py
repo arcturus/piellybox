@@ -12,6 +12,11 @@ Used by piellybox-hostapd.service (as root):
 Other:
     apconf.py print          show what would be rendered
     apconf.py get <field>    print one Config field (used by install.sh)
+    apconf.py ensure-passphrase
+                             give the box its own hotspot passphrase in
+                             config.yaml if it has none, or still has the old
+                             shared one (used by install.sh); prints what it
+                             did, never the passphrase
 """
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from config import Config
+from config import Config, ensure_ap_passphrase
 
 RUN_DIR = Path(os.environ.get("PIELLYBOX_RUN_DIR", "/run/piellybox"))
 
@@ -103,7 +108,29 @@ def _sh(*cmd: str) -> int:
         return 1
 
 
+# install.sh log lines for ensure_ap_passphrase's answers (no passphrase in
+# them: the first-boot output ends up in the journal)
+ENSURE_MESSAGES = {
+    "kept": "setup hotspot passphrase: kept the one in config.yaml",
+    "open": 'setup hotspot passphrase: none (passphrase: "" = open hotspot), left as it is',
+    "generated": "setup hotspot passphrase: generated a new one for this box "
+                 "(shown on the TV, and by: sudo piellybox-config show)",
+    "replaced_default": "setup hotspot passphrase: config.yaml still had the old shared "
+                        "default; replaced it with a new one for this box (shown on the "
+                        "TV, and by: sudo piellybox-config show)",
+}
+
+
 def up(cfg: Config) -> int:
+    if cfg.ap_passphrase_source != "file":
+        # normally the control app saved one when it started; if it could not,
+        # save this one now, so the TV (after a restart) and hostapd agree
+        try:
+            ensure_ap_passphrase(cfg)
+        except OSError as e:
+            print(f"piellybox apconf: could not save the hotspot passphrase: {e}",
+                  file=sys.stderr)
+            return 1
     hostapd, dnsmasq = render_hostapd(cfg), render_dnsmasq(cfg)
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     for name, text in (("hostapd.conf", hostapd), ("dnsmasq.conf", dnsmasq)):
@@ -133,6 +160,9 @@ def main(argv: list[str]) -> int:
             return up(cfg)
         if cmd == "down":
             return down(cfg)
+        if cmd == "ensure-passphrase":
+            print(ENSURE_MESSAGES[ensure_ap_passphrase(cfg)])
+            return 0
         if cmd == "get" and len(argv) > 2:
             print(getattr(cfg, argv[2]))
             return 0
@@ -140,7 +170,7 @@ def main(argv: list[str]) -> int:
             print(render_hostapd(cfg))
             print(render_dnsmasq(cfg))
             return 0
-    except (ValueError, AttributeError) as e:
+    except (ValueError, AttributeError, OSError) as e:
         print(f"piellybox apconf: {e}", file=sys.stderr)
         return 2
     print(__doc__, file=sys.stderr)

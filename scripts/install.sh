@@ -141,6 +141,19 @@ python3 -m venv "$DEST/venv"
 # $DEST is the service user's home (Chromium profile lives there)
 chown -R piellybox:piellybox "$DEST"
 
+# ---- setup hotspot passphrase (one per box) ----------------------------------
+# Every box gets its own random passphrase, made here (for the flashable image:
+# on its first boot, never at build time) and stored as setup_ap.passphrase.
+# One the user set is kept, and so is `passphrase: ""` (an open hotspot); a
+# config still holding the old shared default gets a new one. The passphrase
+# itself is not printed: this output ends up in the journal.
+log "Setup hotspot passphrase…"
+AP_MSG="$(PIELLYBOX_CONFIG_DIR="$CONF" "$DEST/venv/bin/python" "$DEST/src/control_app/apconf.py" ensure-passphrase)" \
+  || die "$CONF/config.yaml: could not set the setup hotspot passphrase (see message above)"
+log "  $AP_MSG"
+chown piellybox:piellybox "$CONF/config.yaml"
+chmod 600 "$CONF/config.yaml"
+
 # fail now, not when the hotspot is first needed, if the config is unusable
 PIELLYBOX_CONFIG_DIR="$CONF" "$DEST/venv/bin/python" "$DEST/src/control_app/apconf.py" print >/dev/null \
   || die "$CONF/config.yaml: invalid setup_ap / wifi_country settings (see message above)"

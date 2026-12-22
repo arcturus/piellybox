@@ -102,6 +102,11 @@ focus, so Left/Right and OK seem to do nothing.
 
 - Fallbacks: the phone remote (`http://<pi-ip>:8080/remote`, D-pad under *✚
   Pad*) or any USB keyboard.
+- With no network (so no phone remote either) and a TV that forwards no keys,
+  the box starts its setup hotspot by itself after 60 s without input
+  (`setup_ap.auto_start`), and a phone can set up the WiFi from there. Any CEC
+  key that reaches the box restarts that countdown. Not yet verified on
+  hardware.
 - Back/Home do not return from Jellyfin to the PiellyBox screens (#2).
 - The kiosk must run under X11 for `xdotool`; `piellybox-kiosk.service` starts
   a bare Xorg (`xinit`, display `:0`) with Chromium as its only client.
