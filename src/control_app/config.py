@@ -93,7 +93,9 @@ def _nonempty(v: str):
 
 
 def _any_str(v: str):
-    return v.strip() if _no_ctrl(v) else None
+    # strip first: a key written as a YAML block scalar ends with a newline
+    v = v.strip()
+    return v if _no_ctrl(v) else None
 
 
 def _country(v: str):
@@ -148,6 +150,9 @@ _FIELDS = (
 # (off / none / keep the system's) instead of "use the default"
 _EMPTY_MEANS_EMPTY = {"jellyfin_address", "wifi_country", "portal_probe_url",
                       "ts_auth_key", "setup_ap_passphrase"}
+# fields whose value (bad or fallback) must never appear in errors or the log:
+# errors reach the journal, the TV and /api/state + /api/config (no auth)
+_SECRET = {"ts_auth_key", "setup_ap_passphrase"}
 
 
 def _scalar(v) -> str | None:
@@ -275,8 +280,12 @@ class Config:
             s = _scalar(v)
             good = check(s) if s is not None else None
             if good is None:
-                errors.append(f"{_path(section, key)}: {v!r} is not valid; "
-                              f"using {getattr(c, attr)!r}")
+                if attr in _SECRET:
+                    errors.append(f"{_path(section, key)} is not valid (value "
+                                  "hidden); using the default")
+                else:
+                    errors.append(f"{_path(section, key)}: {v!r} is not valid; "
+                                  f"using {getattr(c, attr)!r}")
                 c.bad[_path(section, key)] = getattr(c, attr)
                 continue
             setattr(c, attr, good)

@@ -149,10 +149,16 @@ class WifiManager:
             # a profile we can't replace: we have no credentials of our own
             # (never delete a working-elsewhere profile for nothing)
             return False
-        # (re)create the profile so new credentials replace stale ones
-        for name in dict.fromkeys(names + [ssid]):
-            self._run_priv("nmcli", "connection", "delete", "id", name)
+        # (re)create our own profile (named after the SSID) so new credentials
+        # replace stale ones. Other profiles for this SSID (Imager's
+        # "preconfigured", "piellybox-preseed") stay until the new credentials
+        # have worked: `connection up` mostly fails on a weak network or a race
+        # with NetworkManager's autoconnect, and then the new connect fails
+        # too — deleting them first would leave the box with no profile for
+        # its home network and the watchdog with nothing to rejoin.
+        self._run_priv("nmcli", "connection", "delete", "id", ssid)
         if not save:
+            # "remember" off: change nothing on disk, foreign profiles included
             return self._connect_unsaved(ssid, password)
         if password:
             p = self._run_priv(
@@ -161,7 +167,28 @@ class WifiManager:
             )
         else:
             p = self._run_priv("nmcli", "device", "wifi", "connect", ssid, timeout=60)
-        return p.returncode == 0
+        if p.returncode != 0:
+            return False
+        self._drop_stale_profiles([n for n in names if n != ssid])
+        return True
+
+    def _drop_stale_profiles(self, names: list[str]) -> None:
+        """After a successful connect, delete the old profiles for its SSID.
+
+        Never the one that is up (in case NetworkManager reused it), and none
+        at all if the active list can't be read.
+        """
+        if not names:
+            return
+        p = self._run("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show",
+                      "--active")
+        if p.returncode != 0:
+            return
+        active = set(parse_nmcli_wifi_profiles(p.stdout))
+        for name in names:
+            if name not in active:
+                self._run_priv("nmcli", "connection", "delete", "id", name)
+        self._forget_profiles_cache()
 
     def _open_ssids(self) -> set[str]:
         return {a.ssid for a in self.last_scan if not a.secured}

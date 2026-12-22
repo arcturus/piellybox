@@ -281,9 +281,13 @@ class InputBackend(Protocol):
   NetworkManager profile for the SSID (`nmcli connection up id <name>`; the
   profile is found by its SSID, so one made in Raspberry Pi Imager is used,
   otherwise the profile named after the SSID). Only if that fails, and there
-  are credentials to replace it with (a password, or an open network), are the
-  network's profiles deleted and recreated with `nmcli device wifi connect`; a
-  profile PiellyBox has no password for is never deleted. Paired
+  are credentials to replace it with (a password, or an open network), is
+  PiellyBox's own profile (named after the SSID) deleted and recreated with
+  `nmcli device wifi connect`. Other profiles for that SSID (Imager's
+  `preconfigured`, `piellybox-preseed`) are deleted only after that connect has
+  succeeded, and never the one that is up; if it fails they stay, so the
+  watchdog still has a profile to rejoin. A profile PiellyBox has no password
+  for is never deleted. With *remember* off the other profiles are kept. Paired
   networks are stored as SSID+password in config with a last-used date.
   Pairing with *remember* off stores nothing: the password is used for that
   one connect, and the profile is created in NetworkManager's memory only
@@ -405,7 +409,10 @@ How it is read (`Config.load`, also used by `apconf.py`):
   `apconf.py` / `piellybox-config`: URL schemes, IP addresses, 2-letter
   country, hotspot SSID/passphrase/channel 1–13, …). A missing setting takes
   its default silently; one that is present but unusable takes its default,
-  is logged, and is listed in `config_errors`. A section that is not a mapping
+  is logged, and is listed in `config_errors`. For the two secrets
+  (`tailscale.auth_key`, `setup_ap.passphrase`) the message names the setting
+  only, never the value or the fallback: `config_errors` is served by
+  `/api/state` and `/api/config` without authentication. A section that is not a mapping
   (`tailscale: x`) counts as unusable for all its settings. Under
   `known_networks`, a bare string (`Home: pw`) is used as the password and
   reported; anything else unusable is skipped and reported.

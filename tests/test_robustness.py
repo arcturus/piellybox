@@ -69,6 +69,29 @@ def test_unusable_setting_falls_back_and_is_reported(C, text, field, default):
     assert C.CONFIG_PATH.exists()       # not treated as a corrupt file
 
 
+@pytest.mark.parametrize("text, secret", [
+    ("setup_ap:\n  passphrase: short\n", "short"),
+    ("setup_ap:\n  passphrase: \"tab\\there12\"\n", "tab\there12"),
+    ("tailscale:\n  auth_key: [tskey-auth-SECRETLIST]\n", "SECRETLIST"),
+    ("tailscale:\n  auth_key: \"tskey-auth-SECRET\\u0007bell\"\n", "SECRET"),
+])
+def test_secret_values_never_reach_errors_or_the_log(C, caplog, text, secret):
+    write(C, text)
+    with caplog.at_level("DEBUG"):
+        c = C.Config.load()
+    assert c.errors, "the bad value is still reported"
+    assert "value hidden" in c.errors[0]
+    for out in (" ".join(c.errors), caplog.text):
+        assert secret not in out
+        assert "piellyboxsetup" not in out      # nor the fallback
+
+
+def test_auth_key_as_block_scalar_is_accepted(C):
+    write(C, "tailscale:\n  auth_key: |\n    tskey-auth-abc123\n")
+    c = C.Config.load()
+    assert c.ts_auth_key == "tskey-auth-abc123" and c.errors == []
+
+
 def test_other_settings_survive_a_bad_one(C):
     write(C, "jellyfin_url: http://media:8096\nsetup_ap:\n  channel: 6a\n  ssid: Mine\n"
              "tailscale:\n  home_node: media\n")
@@ -325,9 +348,12 @@ def W(monkeypatch):
     w.profile_list = "preconfigured:802-11-wireless\nWired:802-3-ethernet\n"
     w.profile_ssids = {"preconfigured": "Home"}
     w.priv_rc = {}  # command prefix tuple -> returncode
+    w.active_list = ""  # `connection show --active`
 
     def run(*cmd, timeout=30):
         w.runs.append(cmd)
+        if cmd[-1] == "--active":
+            return cp(cmd, 0, w.active_list)
         if cmd[:5] == ("nmcli", "-t", "-f", "NAME,TYPE", "connection"):
             return cp(cmd, 0, w.profile_list)
         if "802-11-wireless.ssid" in cmd:
@@ -387,7 +413,32 @@ def test_connect_replaces_stale_profiles_with_new_credentials(W):
     W.priv_rc = {("nmcli", "connection", "up"): 4}
     assert W.connect("Home", "newpw") is True
     assert ("nmcli", "connection", "delete", "id", "preconfigured") in W.privs
-    assert W.privs[-1] == ("nmcli", "device", "wifi", "connect", "Home", "password", "newpw")
+    connect = W.privs.index(
+        ("nmcli", "device", "wifi", "connect", "Home", "password", "newpw"))
+    # the foreign profile goes only after the new credentials have worked
+    assert W.privs.index(("nmcli", "connection", "delete", "id", "preconfigured")) > connect
+
+
+def test_connect_keeps_foreign_profiles_when_the_new_connect_fails(W):
+    W.priv_rc = {("nmcli", "connection", "up"): 4,
+                 ("nmcli", "device", "wifi", "connect"): 10}
+    assert W.connect("Home", "newpw") is False
+    deletes = [c for c in W.privs if "delete" in c]
+    # only PiellyBox's own profile (named after the SSID) is replaced
+    assert deletes == [("nmcli", "connection", "delete", "id", "Home")]
+
+
+def test_connect_never_deletes_the_profile_that_came_up(W):
+    W.priv_rc = {("nmcli", "connection", "up"): 4}
+    W.active_list = "preconfigured:802-11-wireless\n"  # NetworkManager reused it
+    assert W.connect("Home", "newpw") is True
+    assert ("nmcli", "connection", "delete", "id", "preconfigured") not in W.privs
+
+
+def test_connect_unsaved_leaves_foreign_profiles_alone(W):
+    W.priv_rc = {("nmcli", "connection", "up", "id", "preconfigured"): 4}
+    assert W.connect("Home", "newpw", save=False) is True
+    assert ("nmcli", "connection", "delete", "id", "preconfigured") not in W.privs
 
 
 def test_connect_unsaved_uses_an_in_memory_profile(W):
