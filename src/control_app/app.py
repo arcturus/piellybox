@@ -49,11 +49,16 @@ cfg = Config.load()
 if cfg.ap_passphrase_source != "file":
     # no passphrase in config.yaml (install.sh normally writes one): make this
     # box's own now and save it, so the TV shows what hostapd will use. Never
-    # a shared fallback.
+    # a shared fallback. A config.yaml the app could not use is never
+    # rewritten with defaults: at most the passphrase is patched into it.
     try:
-        ensure_ap_passphrase(cfg)
-        log.warning("config.yaml had no usable setup hotspot passphrase: "
-                    "generated one for this box and saved it")
+        if ensure_ap_passphrase(cfg) == "unsaved":
+            log.error("config.yaml could not be used and the setup hotspot "
+                      "passphrase could not be added to it safely: left the file "
+                      "as it is (the hotspot will not start until it is fixed)")
+        else:
+            log.warning("config.yaml had no usable setup hotspot passphrase: "
+                        "generated one for this box and saved it")
     except OSError as e:
         log.error("could not save the generated setup hotspot passphrase: %s", e)
 wifi = WifiManager(ap_ssid=cfg.setup_ap_ssid, ap_ip=cfg.setup_ap_ip, port=PORT)
@@ -177,6 +182,21 @@ _ap_since: float | None = None
 # no automatic hotspot start before this (monotonic): set when one failed or
 # when the hotspot just went down
 _auto_ap_after = 0.0
+# the running hotspot was started by the keeper (not picked on the TV), and
+# the box had networks it can join by itself (config.yaml or NetworkManager)
+# when it did: then nobody using it stops it after AUTO_AP_UNUSED_S
+_ap_auto = False
+_ap_has_known = False
+# the hotspot's DHCP leases and _last_input when it was first seen up: a new
+# or changed lease (a phone joined) or newer input sets _ap_used
+_ap_leases0: frozenset = frozenset()
+_ap_input0 = 0.0
+_ap_used = False
+# an automatic hotspot on a box with known networks, with no input, no phone
+# request and no phone joined, stops after this many seconds (or idle_stop if
+# that is shorter): a router that is rebooting, or slower than the Pi to come
+# back after a power cut, must not keep the box off it for idle_stop
+AUTO_AP_UNUSED_S = 120
 
 
 def _note_input() -> None:
@@ -422,10 +442,14 @@ async def _adopt_kiosk_page() -> None:
         _portal_open = True
 
 
-async def _start_ap_now(ssid: str | None = None) -> bool:
-    """Start the setup hotspot and put the TV on the pairing screen."""
+async def _start_ap_now(ssid: str | None = None, auto: bool = False) -> bool:
+    """Start the setup hotspot and put the TV on the pairing screen.
+
+    auto: started by the hotspot keeper, not picked on the TV."""
+    global _ap_auto
     if not await asyncio.to_thread(wifi.start_ap):
         return False
+    _ap_auto = auto
     sm.hold_picker = False
     sm.cur = MachineState(state=State.WIFI_NEEDED, ssid=ssid, ap_on=True)
     sm._publish()             # TV flips to the QR/pairing screen now
@@ -443,29 +467,50 @@ async def _hotspot_keeper_tick() -> None:
       setup_ap.idle_stop seconds is stopped and the box scans again (a known
       network back in range is joined). Otherwise an automatic hotspot would
       hold the radio for ever: the watchdog leaves it alone.
-    Works from the last poll's state; no shell-out unless it acts.
+    - Quick stop: an automatic hotspot on a box that has networks it can join
+      by itself (e.g. the router was slower than the Pi after a power cut, or
+      rebooted) stops after AUTO_AP_UNUSED_S if nobody touched it: no input,
+      no request from a phone, no phone joined (DHCP lease). The box scans and
+      rejoins its network; if none is back, the hotspot starts again after
+      another auto_start.
+    Works from the last poll's state; no shell-out unless it acts (the lease
+    file is read while the hotspot is up).
     """
-    global _ap_since, _auto_ap_after
+    global _ap_since, _auto_ap_after, _ap_auto, _ap_leases0, _ap_input0, _ap_used
     now = time.monotonic()
     cur, obs = sm.cur, sm._obs
+    wait = cfg.setup_ap_auto_start
     if cur.ap_on:
         if _ap_since is None:
             _ap_since = now   # also a hotspot left running by an earlier process
+            _ap_leases0, _ap_input0, _ap_used = wifi.ap_leases(), _last_input, False
+        elif not _ap_used and wifi.ap_leases() - _ap_leases0:
+            _ap_used = True   # a phone joined the hotspot
+        if _last_input > _ap_input0:
+            _ap_used = True   # TV-remote / phone input, or a phone's request
         idle = cfg.setup_ap_idle_stop
+        quick = idle and _ap_auto and _ap_has_known and not _ap_used
+        if quick:
+            idle = min(idle, AUTO_AP_UNUSED_S)
         if idle and now - max(_ap_since, _last_input) >= idle:
-            log.info("setup hotspot unused for %d s: stopping it, looking for "
-                     "networks again", idle)
+            if quick:
+                log.info("automatic setup hotspot not used for %d s and the box "
+                         "has known networks: stopping it, looking for them again",
+                         idle)
+            else:
+                log.info("setup hotspot unused for %d s: stopping it, looking for "
+                         "networks again", idle)
             await asyncio.to_thread(wifi.stop_ap)
-            _ap_since = None
+            _ap_since, _ap_auto = None, False
+            _auto_ap_after = now + wait
             _new_attempt()
             sm.force_scan()
         return
-    wait = cfg.setup_ap_auto_start
     if _ap_since is not None:
         # it just went down (cancelled, paired, or hostapd exited): a full
         # quiet period again before an automatic start, so a hostapd that
         # keeps dying is not restarted every few seconds
-        _ap_since = None
+        _ap_since, _ap_auto = None, False
         _auto_ap_after = now + wait
     if (not wait or obs is None or obs.wifi_connected or _connecting
             or sm.hold_picker or now < _auto_ap_after
@@ -474,9 +519,19 @@ async def _hotspot_keeper_tick() -> None:
     if now - _last_input < wait or time.time() - cur.updated < wait:
         return
     log.info("no input for %d s and no network: starting the setup hotspot", wait)
-    if not await _start_ap_now():
+    await asyncio.to_thread(_note_known_networks)  # nmcli (cached)
+    if not await _start_ap_now(auto=True):
         log.warning("could not start the setup hotspot automatically")
         _auto_ap_after = now + wait
+
+
+def _note_known_networks() -> None:
+    """Before an automatic start: can the box join a network by itself?"""
+    global _ap_has_known
+    try:
+        _ap_has_known = bool(cfg.known_networks) or bool(wifi.saved_profiles())
+    except Exception:  # noqa: BLE001 — unknown: treat as a new box (idle_stop)
+        _ap_has_known = False
 
 
 async def _hotspot_keeper() -> None:

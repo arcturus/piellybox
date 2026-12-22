@@ -525,6 +525,9 @@ class FakeWifi:
         self.connects = []           # (ssid, password, save) per connect()
         self.connect_ok = True
         self.ap_starts = 0
+        self.leases = frozenset()    # the hotspot's DHCP lease lines
+    def ap_leases(self):
+        return self.leases
     def connectivity(self, probe_url):
         self.probes.append(probe_url)
         return self.level
@@ -625,6 +628,11 @@ def A(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_last_input", time.monotonic())
     monkeypatch.setattr(mod, "_ap_since", None)
     monkeypatch.setattr(mod, "_auto_ap_after", 0.0)
+    monkeypatch.setattr(mod, "_ap_auto", False)
+    monkeypatch.setattr(mod, "_ap_has_known", False)
+    monkeypatch.setattr(mod, "_ap_leases0", frozenset())
+    monkeypatch.setattr(mod, "_ap_input0", 0.0)
+    monkeypatch.setattr(mod, "_ap_used", False)
     monkeypatch.setattr(mod, "_jellyfin_reachable", lambda url: mod.ts.online)
     return mod
 

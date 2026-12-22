@@ -387,6 +387,20 @@ the last poll's state — no shell-out unless it acts):
   would hold the single radio for good (the watchdog leaves the radio alone
   while it is up). The pairing page requests `/api/state` every 30 s while it
   is open, which counts as input.
+- *Quick stop*: a hotspot the keeper started itself (`_start_ap_now(auto=
+  True)`; not one picked on the TV or left by an earlier process), on a box
+  that could join a network by itself when it started (`known_networks` in
+  `config.yaml`, or a saved NetworkManager WiFi profile), is stopped after
+  `AUTO_AP_UNUSED_S` (120 s, or `idle_stop` if shorter; never with
+  `idle_stop: 0`) when it was never used: no input since it came up and no
+  new or changed line in dnsmasq's lease file (`WifiManager.ap_leases()`, a
+  plain file read: a phone that joined). Use switches it to the normal idle
+  stop for that run. This is for a router that is slower than the Pi after a
+  power cut, or rebooting: otherwise the hotspot would hold the radio (and
+  the watchdog would skip its "saved network in range" branch) for
+  `idle_stop`. After the stop the next automatic start waits another
+  `auto_start`. Whether the `piellybox` user can read the lease file on the
+  Pi is not verified; unreadable = no leases (only input counts).
 
 `state.transition` stays pure: the keeper and the retries are side effects in
 `app.py`, and reach the state machine only through observations
@@ -402,7 +416,17 @@ image's `piellybox.yaml` (`scripts/lib/preseed.py`) carries no passphrase, so
 every card makes its own on first boot. If the file still has none when the
 control app starts, it generates and saves one (and `apconf.py up` does the
 same before rendering, should the app not have managed to), so the TV and
-hostapd always use the same value. The generator
+hostapd always use the same value. When `config.yaml` could not be used at
+all (`Config.load_failed`: not YAML, or building the settings failed) the
+box runs on defaults, and those are never saved over the file by this: a
+usable `setup_ap.passphrase` in the file as read is still used, otherwise
+only `setup_ap.passphrase` is written into the file as read (every other key
+unchanged), or into a new file when the unreadable one was moved to
+`config.yaml.corrupt`. Where even that is not safe (the unreadable file is
+still in place, or `setup_ap` is not a section) nothing is written:
+`ensure_ap_passphrase` answers `unsaved`, the app logs it, `apconf.py up`
+refuses to start the hotspot (no phone could join a passphrase only one
+process knows) and `install.sh` stops with the message. The generator
 (`config.generate_passphrase`) takes 12 characters from
 `abcdefghjkmnpqrstuvwxyz23456789` with Python's `secrets` (the OS's
 cryptographic source), in groups of four: `k7wq-3hzp-c9ma`, about 59 bits.

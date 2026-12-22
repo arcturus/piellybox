@@ -206,6 +206,23 @@ networks again (so it rejoins your home WiFi when that comes back), and starts
 the hotspot again after another quiet minute if there is still none. A phone
 with the setup page open keeps it up.
 
+**After a power cut or a router reboot.** A box that already knows a network
+(paired before, or a WiFi profile from Raspberry Pi Imager) can boot faster
+than the router, or lose it while it restarts, and land on the picker. If
+nothing is pressed the hotspot starts after 60 s as above, but a hotspot that
+started *by itself* on such a box is stopped after 2 minutes if nobody uses
+it: no key pressed, no phone joined it, no phone opened a page. The box then
+looks for its networks again and rejoins as soon as the router is back. The
+trade-off: while the router stays down the box alternates — about a minute
+looking for networks, then 2 minutes of hotspot — so rejoining can take up
+to about 3 minutes after the router is back (it would be up to 11 minutes
+without this), and a phone has to join the hotspot within those 2 minutes
+(joining it, or pressing any key, keeps it up for the full 10). A hotspot
+picked on the TV, and one on a box with no known networks, keep the full
+10 minutes. Not yet verified on a Pi; "a phone joined" is read from the
+hotspot's DHCP leases (`/run/piellybox/dnsmasq.leases`), and where that file
+cannot be read only a key press or a page request counts.
+
 The hotspot's name, password and address come from `setup_ap.*` in
 `/etc/piellybox/config.yaml` — the one place they are set, used both for what
 the TV displays and for the hotspot itself (see

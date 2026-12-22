@@ -16,7 +16,9 @@ Other:
                              give the box its own hotspot passphrase in
                              config.yaml if it has none, or still has the old
                              shared one (used by install.sh); prints what it
-                             did, never the passphrase
+                             did, never the passphrase. If config.yaml could
+                             not be used, only the passphrase is written into
+                             it, or nothing (exit 1)
 """
 from __future__ import annotations
 
@@ -118,6 +120,9 @@ ENSURE_MESSAGES = {
     "replaced_default": "setup hotspot passphrase: config.yaml still had the old shared "
                         "default; replaced it with a new one for this box (shown on the "
                         "TV, and by: sudo piellybox-config show)",
+    "unsaved": "setup hotspot passphrase: config.yaml could not be used (see the "
+               "errors above) and the passphrase could not be added to it safely; "
+               "left the file as it is. Fix config.yaml, then try again",
 }
 
 
@@ -125,11 +130,16 @@ def up(cfg: Config) -> int:
     if cfg.ap_passphrase_source != "file":
         # normally the control app saved one when it started; if it could not,
         # save this one now, so the TV (after a restart) and hostapd agree
+        # (only the passphrase is written when config.yaml could not be used)
         try:
-            ensure_ap_passphrase(cfg)
+            done = ensure_ap_passphrase(cfg)
         except OSError as e:
             print(f"piellybox apconf: could not save the hotspot passphrase: {e}",
                   file=sys.stderr)
+            return 1
+        if done == "unsaved":
+            # a passphrase only this process knows: no phone could join
+            print("piellybox apconf: " + ENSURE_MESSAGES["unsaved"], file=sys.stderr)
             return 1
     hostapd, dnsmasq = render_hostapd(cfg), render_dnsmasq(cfg)
     RUN_DIR.mkdir(parents=True, exist_ok=True)
@@ -161,7 +171,11 @@ def main(argv: list[str]) -> int:
         if cmd == "down":
             return down(cfg)
         if cmd == "ensure-passphrase":
-            print(ENSURE_MESSAGES[ensure_ap_passphrase(cfg)])
+            done = ensure_ap_passphrase(cfg)
+            if done == "unsaved":   # install.sh stops here with this message
+                print("piellybox apconf: " + ENSURE_MESSAGES[done], file=sys.stderr)
+                return 1
+            print(ENSURE_MESSAGES[done])
             return 0
         if cmd == "get" and len(argv) > 2:
             print(getattr(cfg, argv[2]))

@@ -346,7 +346,9 @@ Current behaviour, stated plainly, and what would change it:
   (a box upgraded from the old shared default gets a new one); the TV shows it
   with a WiFi-join QR code, and only the TV's own page can read it from the
   API. With no network and no input for 60 s the hotspot starts by itself, and
-  an unused one stops after 10 minutes. These, the pairing retry and the
+  an unused one stops after 10 minutes (after 2 when it started by itself on a
+  box that knows a network, e.g. after a power cut, so the box gets back on
+  the router soon). These, the pairing retry and the
   *wrong password* / *network not found* messages have run in tests and the
   dev environment only — not yet on a Pi, with an iOS phone, or a phone
   camera scanning the join code.

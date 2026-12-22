@@ -838,3 +838,188 @@ def test_hotspot_that_went_down_waits_a_full_quiet_period(A):
     A._auto_ap_after -= 61
     asyncio.run(A._hotspot_keeper_tick())
     assert A.wifi.ap_starts == 2
+
+
+# ---------------------------------------------------------------------------
+# review: a config.yaml the app could not use is never rewritten with defaults
+# ---------------------------------------------------------------------------
+USER_CONFIG = (
+    "jellyfin_url: http://media.example:8096\n"
+    "tailscale:\n  auth_key: tskey-user\n"
+    "setup_ap:\n  ssid: Mine\n{pass_line}"
+    "known_networks:\n  HomeNet:\n    password: home-secret\n    last_used: '2026-01-02'\n"
+    "future_key: 7\n"
+)
+
+
+def _broken_from_raw(C, monkeypatch):
+    def boom(cls, raw):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(C.Config, "_from_raw", classmethod(boom))
+
+
+@pytest.mark.parametrize("pass_line, action", [
+    ("  passphrase: user-secret-1\n", "kept"),
+    ("  passphrase: ''\n", "open"),
+    ("", "generated"),
+    ("  passphrase: short\n", "generated"),
+    ("  passphrase: piellyboxsetup\n", "replaced_default"),
+])
+def test_load_fallback_never_rewrites_the_users_settings(C, monkeypatch, pass_line, action):
+    import yaml
+    text = USER_CONFIG.format(pass_line=pass_line)
+    C.CONFIG_PATH.write_text(text)
+    before = yaml.safe_load(text)
+    _broken_from_raw(C, monkeypatch)
+    c = C.Config.load()
+    assert c.load_failed == "unusable" and c.errors
+    assert C.ensure_ap_passphrase(c) == action
+    after = yaml.safe_load(C.CONFIG_PATH.read_text())
+    if action in ("kept", "open"):
+        assert C.CONFIG_PATH.read_text() == text       # not even reformatted
+        assert c.setup_ap_passphrase == before["setup_ap"]["passphrase"]
+        return
+    # only setup_ap.passphrase changed; every other key as the user wrote it
+    pw = after["setup_ap"].pop("passphrase")
+    before["setup_ap"].pop("passphrase", None)
+    assert after == before
+    assert PASS_RE.match(pw) and pw == c.setup_ap_passphrase
+    assert after["known_networks"]["HomeNet"]["password"] == "home-secret"
+
+
+def test_load_fallback_save_refused_when_setup_ap_is_not_a_section(C, monkeypatch):
+    text = "jellyfin_url: http://media.example:8096\nsetup_ap: [a]\n"
+    C.CONFIG_PATH.write_text(text)
+    _broken_from_raw(C, monkeypatch)
+    assert C.ensure_ap_passphrase(C.Config.load()) == "unsaved"
+    assert C.CONFIG_PATH.read_text() == text
+
+
+def test_unreadable_config_still_in_place_is_left_alone(C, monkeypatch):
+    text = "known_networks: {HomeNet: {password: x}\n"   # not YAML
+    C.CONFIG_PATH.write_text(text)
+
+    def no_move(a, b):
+        raise OSError("read-only")
+    monkeypatch.setattr(os, "replace", no_move)
+    c = C.Config.load()
+    assert c.load_failed == "unreadable"
+    assert C.ensure_ap_passphrase(c) == "unsaved"
+    assert C.CONFIG_PATH.read_text() == text
+
+
+def test_unreadable_config_moved_aside_gets_only_a_passphrase(C):
+    import yaml
+    C.CONFIG_PATH.write_text("known_networks: {HomeNet: {password: x}\n")
+    c = C.Config.load()
+    assert c.load_failed == "unreadable" and not C.CONFIG_PATH.exists()
+    assert C.ensure_ap_passphrase(c) == "generated"
+    assert yaml.safe_load(C.CONFIG_PATH.read_text()) == {
+        "setup_ap": {"passphrase": c.setup_ap_passphrase}}
+    assert (C.CONFIG_DIR / "config.yaml.corrupt").exists()
+
+
+def test_apconf_refuses_a_passphrase_it_could_not_save(C, monkeypatch, tmp_path, capsys):
+    import apconf
+    monkeypatch.setattr(apconf, "RUN_DIR", tmp_path / "run")
+    shell = []
+    monkeypatch.setattr(apconf, "_sh", lambda *c: shell.append(c) or 0)
+    text = "setup_ap: [a]\nknown_networks: {HomeNet: {password: x}}\n"
+    C.CONFIG_PATH.write_text(text)
+    _broken_from_raw(C, monkeypatch)
+    assert apconf.up(C.Config.load()) == 1
+    assert shell == [] and not (tmp_path / "run" / "hostapd.conf").exists()
+    assert apconf.main(["apconf.py", "ensure-passphrase"]) == 1  # install.sh dies
+    assert "could not be used" in capsys.readouterr().err
+    assert C.CONFIG_PATH.read_text() == text
+
+
+# ---------------------------------------------------------------------------
+# review: an automatic hotspot nobody uses does not keep a box with known
+# networks off its router (power cut, router reboot)
+# ---------------------------------------------------------------------------
+def _auto_started(A, known=True):
+    from config import KnownNetwork
+    A.cfg.setup_ap_auto_start = 60
+    A.cfg.setup_ap_idle_stop = 600
+    if known:
+        A.cfg.known_networks = {"HomeNet": KnownNetwork("HomeNet", "pw")}
+    _stranded(A)
+    asyncio.run(A._hotspot_keeper_tick())             # starts it
+    assert A.wifi.ap_starts == 1 and A._ap_auto
+    asyncio.run(A._hotspot_keeper_tick())             # first seen up
+    assert A._ap_since is not None
+
+
+def _age_hotspot(A, s):
+    A._ap_since -= s
+
+
+def test_unused_auto_hotspot_with_known_networks_stops_quickly(A):
+    _auto_started(A)
+    _age_hotspot(A, A.AUTO_AP_UNUSED_S - 5)
+    asyncio.run(A._hotspot_keeper_tick())
+    assert A.wifi.ap is True
+    _age_hotspot(A, 10)
+    asyncio.run(A._hotspot_keeper_tick())
+    assert A.wifi.ap is False and A.sm.cur.state == S.State.WIFI_SCAN
+    assert not A._ap_auto
+    # re-armed: not straight back up, but after another auto_start
+    _stranded(A)
+    asyncio.run(A._hotspot_keeper_tick())
+    assert A.wifi.ap_starts == 1
+    A._auto_ap_after -= 61
+    asyncio.run(A._hotspot_keeper_tick())
+    assert A.wifi.ap_starts == 2
+
+
+def test_known_networks_from_networkmanager_count_too(A):
+    A.wifi.profiles = {"HomeNet": ["preconfigured"]}
+    _auto_started(A, known=False)
+    _age_hotspot(A, A.AUTO_AP_UNUSED_S + 1)
+    asyncio.run(A._hotspot_keeper_tick())
+    assert A.wifi.ap is False
+
+
+@pytest.mark.parametrize("why", ["new_box", "picked_on_tv", "phone_joined", "input"])
+def test_auto_hotspot_keeps_the_full_idle_stop(A, why):
+    if why == "picked_on_tv":
+        _auto_started(A)
+        A.wifi.ap = False
+        asyncio.run(A._hotspot_keeper_tick())         # went down
+        asyncio.run(A.handle_action(json.dumps({"type": "connect", "ssid": "Cafe"})))
+        assert A.wifi.ap and not A._ap_auto
+        A._last_input = time.monotonic() - 1000
+        asyncio.run(A._hotspot_keeper_tick())         # first seen up
+    else:
+        _auto_started(A, known=why != "new_box")
+    if why == "phone_joined":
+        A.wifi.leases = frozenset({"1767225600 aa:bb:cc:dd:ee:ff 192.168.4.60 phone *"})
+        asyncio.run(A._hotspot_keeper_tick())
+    if why == "input":
+        A._last_input = time.monotonic()
+        asyncio.run(A._hotspot_keeper_tick())
+        A._last_input -= A.AUTO_AP_UNUSED_S + 1
+    _age_hotspot(A, A.AUTO_AP_UNUSED_S + 1)
+    asyncio.run(A._hotspot_keeper_tick())
+    assert A.wifi.ap is True                          # not the quick stop
+    _age_hotspot(A, 600)
+    A._last_input = time.monotonic() - 1000
+    asyncio.run(A._hotspot_keeper_tick())
+    assert A.wifi.ap is False                         # idle_stop still applies
+
+
+def test_ap_leases_reads_the_dnsmasq_file(tmp_path, monkeypatch):
+    from wifi import WifiManager
+    w = WifiManager()
+    monkeypatch.setattr(w, "AP_LEASES", str(tmp_path / "dnsmasq.leases"))
+    assert w.ap_leases() == frozenset()                # no file: nothing known
+    (tmp_path / "dnsmasq.leases").write_text("1 aa 192.168.4.60 p *\n\n")
+    assert w.ap_leases() == frozenset({"1 aa 192.168.4.60 p *"})
+
+
+def test_lease_file_path_matches_dnsmasq_conf():
+    import apconf
+    from config import Config
+    from wifi import WifiManager
+    assert f"dhcp-leasefile={WifiManager.AP_LEASES}\n" in apconf.render_dnsmasq(Config())

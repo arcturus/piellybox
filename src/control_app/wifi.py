@@ -333,6 +333,25 @@ class WifiManager:
         self._ap_state = (now, on)
         return on
 
+    # dnsmasq's lease file for the hotspot (apconf.render_dnsmasq writes the
+    # path into dnsmasq.conf)
+    AP_LEASES = os.path.join(os.environ.get("PIELLYBOX_RUN_DIR", "/run/piellybox"),
+                             "dnsmasq.leases")
+
+    def ap_leases(self) -> frozenset[str]:
+        """The hotspot's DHCP leases, one line each ("<expiry> <mac> <ip> …").
+
+        A phone that joins the hotspot gets a lease (a new or changed line)
+        before it opens any page: the hotspot keeper reads that as someone
+        using it. A file read, no shell-out; empty when there is no file or it
+        cannot be read (then only requests to the app count as use).
+        """
+        try:
+            with open(self.AP_LEASES, encoding="utf-8", errors="replace") as f:
+                return frozenset(ln.strip() for ln in f if ln.strip())
+        except OSError:
+            return frozenset()
+
     def qr_payload(self) -> str:
         """URL a phone camera can scan to open the pairing page on the AP.
 

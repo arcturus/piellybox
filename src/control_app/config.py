@@ -263,6 +263,13 @@ class Config:
     # "generated" by load() (the file had none, an unusable one, or there is
     # no file) — then it exists only in memory until save()
     ap_passphrase_source: str = field(default="file", compare=False, repr=False)
+    # load() could not use the file and runs on defaults: "" (it could),
+    # "unreadable" (not YAML / not a mapping: moved to config.yaml.corrupt,
+    # raw is empty) or "unusable" (read, but building the settings failed: raw
+    # is the file as read). Such a Config must never be save()d on its own:
+    # it would write every default over the user's settings and drop the
+    # known networks. ensure_ap_passphrase only patches the passphrase in.
+    load_failed: str = field(default="", compare=False, repr=False)
 
     @classmethod
     def load(cls) -> "Config":
@@ -288,6 +295,7 @@ class Config:
                 pass
             c = cls()
             c.ap_passphrase_source = "generated"
+            c.load_failed = "unreadable"
             c.errors.append(f"config.yaml could not be read (moved to {bad.name}); "
                             "running on defaults")
             return c
@@ -297,6 +305,8 @@ class Config:
             log.exception("config %s: unexpected problem; using defaults", CONFIG_PATH)
             c = cls(raw=raw)
             c.ap_passphrase_source = "generated"
+            c.load_failed = "unusable"
+            _salvage_passphrase(c, raw)
             c.errors.append(f"config.yaml could not be used ({e}); running on defaults")
             return c
 
@@ -362,9 +372,6 @@ class Config:
     def save(self) -> None:
         import copy
 
-        import yaml
-
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         payload = copy.deepcopy(self.raw) if isinstance(self.raw, dict) else {}
         for section, key, attr, _ in _FIELDS:
             value = getattr(self, attr)
@@ -383,25 +390,7 @@ class Config:
         }
         if not ("known_networks" in self.bad and self.bad["known_networks"] == nets):
             payload["known_networks"] = nets
-        # atomic replace: a power cut mid-write must never leave a truncated
-        # config (this box gets unplugged, not shut down)
-        tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:  # secrets live on disk: owner-only
-            # safe_dump quotes words YAML 1.1 reads as booleans ('NO', 'on'),
-            # so other YAML readers (piellybox-config, …) see them as text too
-            f.write(yaml.safe_dump(payload, sort_keys=False, allow_unicode=True))
-            f.flush()
-            os.fsync(f.fileno())
-        # written as root (apconf.py in the hotspot unit, install.sh): keep the
-        # owner the file (or its directory) has, so the service user can still
-        # read it. As that user this is a no-op.
-        try:
-            st = os.stat(CONFIG_PATH if CONFIG_PATH.exists() else CONFIG_DIR)
-            os.chown(tmp, st.st_uid, st.st_gid)
-        except OSError:
-            pass
-        os.replace(tmp, CONFIG_PATH)
+        _write(payload)
         self.ap_passphrase_source = "file"
 
     def add_network(self, ssid: str, password: str) -> None:
@@ -415,6 +404,32 @@ class Config:
     def forget_network(self, ssid: str) -> None:
         self.known_networks.pop(ssid, None)
         self.save()
+
+
+def _write(payload: dict) -> None:
+    """Write config.yaml atomically: a power cut mid-write must never leave a
+    truncated config (this box gets unplugged, not shut down)."""
+    import yaml
+
+    text = yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:  # secrets live on disk: owner-only
+        # safe_dump quotes words YAML 1.1 reads as booleans ('NO', 'on'),
+        # so other YAML readers (piellybox-config, …) see them as text too
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    # written as root (apconf.py in the hotspot unit, install.sh): keep the
+    # owner the file (or its directory) has, so the service user can still
+    # read it. As that user this is a no-op.
+    try:
+        st = os.stat(CONFIG_PATH if CONFIG_PATH.exists() else CONFIG_DIR)
+        os.chown(tmp, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+    os.replace(tmp, CONFIG_PATH)
 
 
 def _load_networks(v, errors: list[str], c: Config) -> dict[str, KnownNetwork]:
@@ -451,6 +466,61 @@ def _load_networks(v, errors: list[str], c: Config) -> dict[str, KnownNetwork]:
     return nets
 
 
+def _salvage_passphrase(c: Config, raw) -> None:
+    """After a failed load: still use setup_ap.passphrase from the file when it
+    is usable (or "" = open), so the TV and hostapd show the user's own."""
+    try:
+        sec = raw.get("setup_ap") if isinstance(raw, dict) else None
+        if not isinstance(sec, dict) or "passphrase" not in sec:
+            return
+        v = sec["passphrase"]
+        if v is None or v == "":
+            good = ""
+        else:
+            s = _scalar(v)
+            good = _ap_pass(s) if s is not None else None
+        if good is not None:
+            c.setup_ap_passphrase = good
+            c.ap_passphrase_source = "file"
+    except Exception:  # noqa: BLE001 — only an attempt
+        pass
+
+
+def _save_passphrase_only(c: Config, passphrase: str) -> bool:
+    """Write setup_ap.passphrase into the file as read, nothing else.
+
+    For a Config whose load failed (c.load_failed): its other settings are
+    defaults, not the user's, so save() must not write them. False when even
+    that is not safe: a file that could not be parsed is still in place (it
+    could not be moved aside), or setup_ap is not a section.
+    """
+    import copy
+
+    import yaml
+
+    if c.load_failed == "unreadable":
+        if CONFIG_PATH.exists():
+            return False          # never overwrite a file we could not read
+        payload: dict = {}
+    else:
+        payload = copy.deepcopy(c.raw) if isinstance(c.raw, dict) else None
+        if payload is None:
+            return False
+    sec = payload.setdefault("setup_ap", {})
+    if sec is None:
+        sec = payload["setup_ap"] = {}
+    if not isinstance(sec, dict):
+        return False
+    sec["passphrase"] = passphrase
+    try:
+        _write(payload)  # OSError goes to the caller, as from save()
+    except yaml.YAMLError as e:  # a value in the file safe_dump cannot write
+        log.error("config %s: could not write the hotspot passphrase (%s)",
+                  CONFIG_PATH, type(e).__name__)
+        return False
+    return True
+
+
 def ensure_ap_passphrase(c: Config) -> str:
     """Give the box its own hotspot passphrase, saved in config.yaml.
 
@@ -459,15 +529,28 @@ def ensure_ap_passphrase(c: Config) -> str:
       "open"              `passphrase: ""`: an open hotspot, on purpose
       "generated"         the file had none (or an unusable one): new one saved
       "replaced_default"  the file still had the old shared passphrase
-    Never touches a usable value other than the old shared one.
+      "unsaved"           config.yaml could not be used (c.load_failed) and
+                          the passphrase could not be patched into it safely:
+                          nothing written, the caller logs it
+    Never touches a usable value other than the old shared one. When the load
+    failed, only setup_ap.passphrase is written into the file as read: never
+    the defaults the box is running on (they would replace the user's
+    settings and known networks).
     """
     if c.ap_passphrase_source == "file":
         if c.setup_ap_passphrase == "":
             return "open"
         if c.setup_ap_passphrase != OLD_SHARED_PASSPHRASE:
             return "kept"
-        c.setup_ap_passphrase = generate_passphrase()
-        c.save()
-        return "replaced_default"
+        new, action = generate_passphrase(), "replaced_default"
+    else:
+        new, action = c.setup_ap_passphrase, "generated"
+    if c.load_failed:
+        if not _save_passphrase_only(c, new):
+            return "unsaved"
+        c.setup_ap_passphrase = new
+        c.ap_passphrase_source = "file"
+        return action
+    c.setup_ap_passphrase = new
     c.save()
-    return "generated"
+    return action
