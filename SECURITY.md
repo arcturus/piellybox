@@ -23,14 +23,21 @@ linked issues.
   the pairing page (`/pair`), move the pointer and type in the kiosk, make
   the box join another WiFi network, change the Jellyfin address it opens,
   submit a Tailscale auth key (moving the box to another tailnet), and read
-  its settings, including the setup hotspot's passphrase. This is on purpose
+  most of its settings (since #4's change, not the setup hotspot's
+  passphrase, which only the TV's own page gets). This is on purpose
   for now, so a phone connects without a pairing step.
-- **The setup hotspot has a shared default passphrase** ([#4]). Unless you
-  change `setup_ap.passphrase` (`sudo piellybox-config set ap_passphrase …`),
-  every PiellyBox's `PiellyBox-Setup` hotspot uses the same published
-  passphrase, `piellyboxsetup`. Anyone nearby while the hotspot is up can
-  join it and reach the unauthenticated API. An empty passphrase makes the
-  hotspot open.
+- **The setup hotspot's passphrase is only a WPA2 passphrase** ([#4]).
+  Every box makes its own random one at install (12 characters, about 59
+  bits; a box upgraded from the old shared default gets a new one on its next
+  `install.sh` run), and the control API gives it only to the TV's own page,
+  not to other callers. Whoever learns it — by seeing the TV, or from the
+  config file — can join the hotspot while it is up and reach the
+  unauthenticated API and pairing page; the WiFi password typed on the
+  pairing page travels over plain HTTP inside that WPA2 network. The hotspot
+  now also starts by itself when the box has no network and nobody has
+  pressed anything for a minute, so it is up more often than before. An empty
+  passphrase makes the hotspot open. New one:
+  `sudo piellybox-config new-ap-passphrase`.
 - **Secrets and sudo rules** ([#17]). The app runs as the unprivileged
   `piellybox` user and makes network changes with `sudo -n`. WiFi passwords
   and the Tailscale auth key are no longer passed on a command line: the app

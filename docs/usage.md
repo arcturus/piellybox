@@ -165,12 +165,25 @@ pin off. Changing the server's host from the TV (*Edit server*) clears the pin.
    (up to 60 s) instead of showing the picker.
 2. Pick the SSID. An open network, or one marked *known* (paired before, or
    with a saved WiFi profile on the Pi), connects directly. A new secured one →
-   PiellyBox starts its `PiellyBox-Setup` hotspot (WPA2 by default); a QR code
-   and the hotspot password (`piellyboxsetup` by default) appear on screen.
-3. Join the hotspot with your phone, scan the QR (or open
+   PiellyBox starts its `PiellyBox-Setup` hotspot (WPA2) and the TV shows the
+   **phone setup screen**.
+   **If nothing is pressed** on the picker for 60 s (`setup_ap.auto_start`) —
+   for example because the TV remote does not reach the box over HDMI-CEC —
+   the box starts the hotspot by itself and shows the same screen, so a phone
+   can set it up. Any key on the TV remote, a tap on the phone remote, or a key
+   on a USB keyboard starts the 60 s over (it does not cancel it); the picker
+   says so at the bottom. The same happens on a WiFi error screen (wrong
+   password, network not found) when nothing is pressed. Not while the box is
+   online (re-picking a network from the status screen never starts it).
+3. The phone setup screen has two steps, each with a QR code:
+   **1 — join this box's WiFi**: scan the first code with the phone's camera to
+   join the hotspot without typing (Android and iOS cameras read WiFi codes),
+   or join `PiellyBox-Setup` by hand with the password shown in large letters
+   under it. **2 — open the setup page**: scan the second code (or open
    `http://192.168.4.1:8080/pair`), pick the target network, type its password
    on the phone's keyboard. The phone is told to check the TV: the box drops
    the hotspot to join the network, so the result shows there.
+   *Back* on the TV remote cancels and returns to the picker.
    *Remember this network* on (default): the password is stored in
    `config.yaml` and NetworkManager keeps a profile, so the box rejoins it
    after reboots. Off: the password is used for this one connect and nothing
@@ -179,12 +192,58 @@ pin off. Changing the server's host from the TV (*Edit server*) clears the pin.
 4. PiellyBox connects, starts Tailscale, waits for home — then Jellyfin opens
    fullscreen. (If the network has a sign-in page, that comes first — see
    [WiFi with a sign-in page](#wifi-with-a-sign-in-page-captive-portals).)
+   Right after the hotspot goes down the network is often not in the box's
+   scan list yet: it keeps retrying for up to 60 s. If the network turns the
+   password down, the TV says **wrong password** (usually within about
+   20 s) and stops trying; press OK and pick the network again to type a new
+   password on the phone. A password that never worked is not kept, even with
+   *Remember* on. If the network never shows up, the TV says **network not
+   found** after 60 s.
+
+A hotspot nobody uses — no key pressed and no phone on the setup page — is
+stopped after 10 minutes (`setup_ap.idle_stop`); the box then looks for known
+networks again (so it rejoins your home WiFi when that comes back), and starts
+the hotspot again after another quiet minute if there is still none. A phone
+with the setup page open keeps it up.
+
+**After a power cut or a router reboot.** A box that already knows a network
+(paired before, or a WiFi profile from Raspberry Pi Imager) can boot faster
+than the router, or lose it while it restarts, and land on the picker. If
+nothing is pressed the hotspot starts after 60 s as above, but a hotspot that
+started *by itself* on such a box is stopped after 2 minutes if nobody uses
+it: no key pressed, no phone joined it, no phone opened a page. The box then
+looks for its networks again and rejoins as soon as the router is back. The
+trade-off: while the router stays down the box alternates — about a minute
+looking for networks, then 2 minutes of hotspot — so rejoining can take up
+to about 3 minutes after the router is back (it would be up to 11 minutes
+without this), and a phone has to join the hotspot within those 2 minutes
+(joining it, or pressing any key, keeps it up for the full 10). A hotspot
+picked on the TV, and one on a box with no known networks, keep the full
+10 minutes. Not yet verified on a Pi; "a phone joined" is read from the
+hotspot's DHCP leases (`/run/piellybox/dnsmasq.leases`), and where that file
+cannot be read only a key press or a page request counts.
 
 The hotspot's name, password and address come from `setup_ap.*` in
 `/etc/piellybox/config.yaml` — the one place they are set, used both for what
 the TV displays and for the hotspot itself (see
-[Changing settings](#changing-settings)). The password is the fixed default
-`piellyboxsetup` until you change it.
+[Changing settings](#changing-settings)). **Every box has its own hotspot
+password**: `install.sh` makes a random one when it installs the box (for the
+flashable image: on its first boot), from lowercase letters and digits without
+look-alikes (no `0`/`o`, `1`/`l`/`i`), like `k7wq-3hzp-c9ma`. It is never baked
+into an image, and a re-install keeps it — and any password you set yourself,
+and an open hotspot (`passphrase: ""`). A box upgraded from a version that
+used the old shared default passphrase gets a new one on the next
+`install.sh` run (the installer says so). If `config.yaml` has none at all,
+the control app makes one when it starts. To see it: the TV's setup screen, or
+`sudo piellybox-config show`. To make a new one:
+`sudo piellybox-config new-ap-passphrase`. Only the TV's own page can read it
+from the control app (`GET /api/config` leaves it out for every other caller:
+phones, the LAN, the tailnet, and other sites' pages in the kiosk).
+
+*Not yet verified on real hardware:* the automatic hotspot start, the retry
+after pairing and the wrong-password message, joining by the WiFi QR code,
+and the new setup screen (they have run in tests and the dev environment
+only; hotspot pairing itself worked once on a Pi with one Android phone).
 
 Every boot after that is one-touch: power on, wait for Jellyfin.
 
@@ -207,7 +266,8 @@ Two ways to change a setting:
 
    `setup` asks for the Jellyfin URL, an optional IP address for its host
    (`none` clears it), the home node name, the Tailscale auth key and the WiFi
-   country (and, if you say yes, the hotspot name/password).
+   country (and, if you say yes, the hotspot name, password — `new` makes a
+   random one — and how long the picker waits before starting it).
    Enter keeps the current value, an invalid answer is asked again, and
    everything is written in one go with a single restart of the control app.
 
@@ -219,7 +279,9 @@ Two ways to change a setting:
    | `ts_auth_key` | `tailscale.auth_key` | one-time key; cleared after use |
    | `wifi_country` | `wifi_country` | 2-letter country code (`NO` works unquoted); `""` = keep the system's |
    | `ap_ssid` | `setup_ap.ssid` | hotspot name, 1–32 bytes |
-   | `ap_passphrase` | `setup_ap.passphrase` | 8–63 ASCII characters, or `""` for an **open** hotspot |
+   | `ap_passphrase` | `setup_ap.passphrase` | 8–63 ASCII characters, or `""` for an **open** hotspot. `sudo piellybox-config new-ap-passphrase` makes a new random one (and prints it). A new value restarts a hotspot that is up |
+   | `ap_auto_start` | `setup_ap.auto_start` | seconds without any input on the picker / a WiFi error screen before the hotspot starts by itself; `0` = never (default 60) |
+   | `ap_idle_stop` | `setup_ap.idle_stop` | seconds an unused hotspot stays up before the box looks for networks again; `0` = until cancelled (default 600) |
    | `portal_probe_url` | `portal_probe_url` | captive-portal check: a plain `http://` URL that answers `204 No Content` (`https://` is rejected); `""` turns detection off. Not asked by `setup` |
 
    `show` also prints `ts_hostname` (`tailscale.hostname`), which has no `set`
@@ -263,6 +325,7 @@ mode* to **TV**, or the arrows only scroll the page.
 | ← / → | Move between the actions on the "This WiFi needs sign-in" screen |
 | OK / Select | Choose / confirm; retry on the error screen |
 | Back / Exit | Leave the re-pick picker; cancel phone pairing |
+| (nothing, 60 s) | On the picker while offline: the phone setup hotspot starts by itself |
 | Home | Leave a network's sign-in page and return to the PiellyBox screen |
 
 Once Jellyfin has opened, Back/Home does **not** return to the PiellyBox UI
@@ -468,7 +531,11 @@ call the API. Only use it on networks you trust. (Deliberate for now — see
 | "Settings problem" bar on the TV | A setting in `config.yaml` could not be used and its default is in use; the bar shows the first one, *Diagnostics* all. Fix the file (`sudo piellybox-config show`, `set …`) or edit it and `sudo systemctl restart piellybox-control`. |
 | Error *tailscale key expired* | See [Tailscale key expiry](#tailscale-key-expiry). |
 | Error *tailscale not logged in* / *device not approved* | No auth key was used yet (`sudo piellybox-config set ts_auth_key tskey-auth-…`), or the tailnet requires device approval: approve the box in the Tailscale admin console. |
-| Picking a known network asks for phone pairing | Its saved profile failed to connect (password changed?). Pair from the phone with the new password. |
+| Picking a known network asks for phone pairing | Its saved profile failed to connect, or the network turned its password down (password changed?). Pair from the phone with the new password. |
+| TV shows the phone setup screen by itself | Nothing was pressed for 60 s while the box had no network. Set it up from the phone, or press Back to get the picker. If the TV remote never reaches the box, see [`hw/cec.md`](../hw/cec.md). `sudo piellybox-config set ap_auto_start 0` turns this off. |
+| Error *wrong password* | The network turned the password down. OK, pick the network again and type the password on the phone. |
+| Error *network not found* | The network was not in range (or its name was mistyped) for 60 s. OK retries. |
+| Hotspot password | On the TV's setup screen, or `sudo piellybox-config show`. New one: `sudo piellybox-config new-ap-passphrase`. |
 
 **Useful SSH one-liners:**
 

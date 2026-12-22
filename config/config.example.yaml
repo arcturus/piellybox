@@ -38,11 +38,23 @@ tailscale:
 # uses: hostapd/dnsmasq config is generated from them each time it starts.
 setup_ap:
   ssid: PiellyBox-Setup
-  # 8-63 characters; leave empty ("") for an open hotspot.
-  passphrase: piellyboxsetup
+  # passphrase: not set here on purpose. install.sh (or, failing that, the
+  # control app) gives every box its own random one and writes it on this
+  # line; the TV shows it, with a QR code to join. To choose your own: 8-63
+  # ASCII characters (`sudo piellybox-config set ap_passphrase …`); "" makes
+  # the hotspot open. `sudo piellybox-config new-ap-passphrase` makes a new one.
   ip: 192.168.4.1        # the box's address on the hotspot (a /24 is assumed)
   interface: wlan0
   channel: 6             # 2.4 GHz channel, 1-13
+  # Nobody pressing anything on the network picker (or on a WiFi error screen)
+  # for this many seconds starts the hotspot by itself, so a phone can set the
+  # box up even when the TV remote does not reach it. 0 = never.
+  auto_start: 60
+  # A hotspot nobody uses (no input, no phone on the setup page) for this many
+  # seconds is stopped and the box looks for known networks again. 0 = never.
+  # One that started by itself on a box with known networks, and that no phone
+  # has joined, stops after 2 minutes (or this, if shorter).
+  idle_stop: 600
 
 # Populated automatically as you pair networks (SSID -> password + last_used).
 known_networks: {}

@@ -85,6 +85,26 @@
   .portal .phone .url{font-family:monospace;font-size:2.4vh;margin-top:1.4vh}
   #portal-note{min-height:3.4vh;margin-top:2.4vh;font-size:2.6vh;color:var(--acc)}
 
+  /* phone pairing: step 1 join the hotspot (QR + passphrase), step 2 open
+     the setup page (QR + address) */
+  .pairing{align-items:center;justify-content:center;text-align:center}
+  .pairing .big{font-size:4.6vh;font-weight:800;color:var(--acc)}
+  .pairing .why{color:var(--dim);font-size:2.4vh;margin-top:1vh;max-width:80vw}
+  .pairing .steps{display:flex;gap:5vw;margin-top:3vh;align-items:flex-start}
+  .pairing .step{display:flex;flex-direction:column;align-items:center;width:38vw}
+  .pairing .num{font-size:2.6vh;font-weight:700;color:var(--txt);margin-bottom:1.4vh}
+  .pairing .num b{display:inline-block;width:4vh;height:4vh;line-height:4vh;border-radius:50%;
+    background:var(--acc);color:#1a1200;margin-right:1vw}
+  .pairing img{width:30vh;height:30vh;background:#fff;border-radius:1.2vh;padding:1vh;
+    image-rendering:pixelated}
+  .pairing .lbl{color:var(--dim);font-size:2.2vh;margin-top:1.6vh}
+  .pairing .val{font-size:3vh;font-weight:600;margin-top:.4vh;max-width:38vw;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  /* the passphrase: big, monospaced, no look-alike characters in a generated one */
+  .pairing .pass{font-family:"DejaVu Sans Mono",monospace;font-size:5.2vh;font-weight:700;
+    letter-spacing:.12em;color:var(--txt);margin-top:.4vh;word-break:break-all}
+  .pairing .url{font-family:"DejaVu Sans Mono",monospace;font-size:2.8vh;margin-top:.4vh}
+
   /* remote pointer (phone-as-mouse): shows where the phone is pointing */
   #rptr{position:fixed;width:2.4vh;height:2.4vh;border-radius:50%;background:var(--acc);
     box-shadow:0 0 1.4vh var(--acc);transform:translate(-50%,-50%);z-index:50;display:none;pointer-events:none}
@@ -124,6 +144,7 @@
     <h1 class="title">Choose a network</h1>
     <div class="list" id="netlist"></div>
     <div class="hint">↑↓ to select · OK to connect · TV remote or paired phone</div>
+    <div class="hint" id="auto-ap-hint"></div>
   </section>
 
   <section id="status" class="screen status">
@@ -168,16 +189,26 @@
     <div class="hint">←→ to select · OK to choose · Home on the TV remote, or “Back to PiellyBox” on the phone, returns from the sign-in page</div>
   </section>
 
-  <section id="pairing" class="screen ready">
-    <div class="big" style="color:var(--acc);font-size:4.6vh">Pair with your phone</div>
-    <div class="sub" style="margin-top:1.5vh;color:var(--dim);font-size:2.6vh;max-width:70vw">
-      On your phone, join the WiFi network <b id="pair-ssid" style="color:var(--txt)">PiellyBox-Setup</b>,
-      then scan this code (or open the address below).
+  <section id="pairing" class="screen pairing">
+    <div class="big">Set up WiFi with your phone</div>
+    <div class="why" id="pair-why"></div>
+    <div class="steps">
+      <div class="step">
+        <div class="num"><b>1</b>Join this box’s WiFi</div>
+        <img id="pair-join-qr" alt="" />
+        <div class="lbl">Network</div>
+        <div class="val" id="pair-ssid">PiellyBox-Setup</div>
+        <div class="lbl" id="pair-pass-lbl">Password</div>
+        <div class="pass" id="pair-pass"></div>
+      </div>
+      <div class="step">
+        <div class="num"><b>2</b>Open the setup page</div>
+        <img id="pair-qr" alt="" />
+        <div class="lbl">or type</div>
+        <div class="url" id="pair-url"></div>
+      </div>
     </div>
-    <img id="pair-qr" alt="" style="width:40vh;height:40vh;margin-top:2vh;background:#fff;border-radius:1.2vh;padding:1vh;image-rendering:pixelated" />
-    <div class="sub" id="pair-url" style="margin-top:2vh;font-size:2.8vh;color:var(--txt);font-family:monospace"></div>
-    <div class="sub" id="pair-pass" style="margin-top:1vh;font-size:2.6vh;color:var(--dim)"></div>
-    <div class="hint">Then pick the network on your phone and type its password · TV waits here</div>
+    <div class="hint">Scan code 1 with the phone’s camera to join, then code 2 · pick your network on the phone and type its password · Back on the TV remote cancels</div>
   </section>
 
   <section id="ready" class="screen ready">
@@ -218,8 +249,12 @@ function show(id){
 }
 
 // ---- keyboard (injected via CEC/xdotool as real key events) --------------
+let _actT=0;
 document.addEventListener('keydown', e=>{
   const k=e.key;
+  // someone is at the TV: restarts the server's "no input -> setup hotspot"
+  // countdown (a key with an action of its own counts already)
+  if(Date.now()-_actT>1000){ _actT=Date.now(); wsSend({type:'activity'}); }
   if(state && state.state==='wifi_scan'){ sel=(sel+1)%Math.max(nets.length,1); renderNets(); }
   if(k==='ArrowUp'){ move(-1); }
   else if(k==='ArrowDown'){ move(1); }
@@ -308,13 +343,26 @@ const TS_LOGIN={
 function tsText(){ return TS_LOGIN[state.ts_login]||'down'; }
 // error screen: what each failing step means, in a sentence
 const STEP_TEXT={
+  'wrong password':'The network did not accept the password. Press OK and pick it again to type a new one on your phone.',
+  'network not found':'The network was not found. Check that it is in range and its name is right, then press OK to try again.',
+  'wifi connect timed out':'Joining the network did not finish in time. Press OK to try again.',
   'tailscale key expired':'This box\u2019s Tailscale key has expired. Log it in again with a new auth key (sudo piellybox-config set ts_auth_key …), and turn off key expiry for it in the Tailscale admin console.',
   'tailscale not logged in':'Tailscale is not logged in. Add an auth key: sudo piellybox-config set ts_auth_key …',
   'tailscale device not approved':'Tailscale is waiting for this device to be approved in the admin console.',
 };
 function errText(step){
   if(!step) return 'Check WiFi and Tailscale.';
-  return 'Step: '+step+(STEP_TEXT[step]?' \u2014 '+STEP_TEXT[step]:'');
+  let t='Step: '+step+(STEP_TEXT[step]?' \u2014 '+STEP_TEXT[step]:'');
+  // no network: the phone setup hotspot starts by itself if nothing is pressed
+  const n=autoApSeconds();
+  if(WIFI_STEPS.includes(step) && n) t+=' If nothing is pressed for '+n+' s, a WiFi for phone setup starts.';
+  return t;
+}
+// error steps that mean "not on any network" (wifi side, not the home link)
+const WIFI_STEPS=['wrong password','network not found','wifi connect timed out','could not start the setup hotspot'];
+function autoApSeconds(){ return (state && state.ap_auto_start) || 0; }
+function errTitle(s){
+  return WIFI_STEPS.includes(s.error_step) ? 'Couldn\u2019t join '+(s.ssid||'the network') : 'Can\u2019t reach home';
 }
 
 // settings config.yaml had to ignore: shown on every screen until fixed
@@ -344,6 +392,9 @@ function renderBanner(){
 }
 
 function renderNets(){
+  const n=autoApSeconds();
+  $('#auto-ap-hint').textContent=n?
+    'Nothing pressed for '+n+' s: a WiFi for phone setup starts, and the TV shows how to join it':'';
   const el=$('#netlist'); el.innerHTML='';
   nets.forEach((n,i)=>{
     const r=document.createElement('div');
@@ -372,12 +423,19 @@ function renderStatus(){
 
 async function showPairing(){
   show('pairing');
+  $('#pair-why').textContent=state&&state.ssid?
+    'To join '+state.ssid+', type its password on your phone.' :
+    'No WiFi network is set up here yet. Use your phone to pick one and type its password.';
   try{
     const c=await (await fetch('/api/config')).json();
     $('#pair-ssid').textContent=c.ap_ssid||'PiellyBox-Setup';
     const url=c.pair_url||('http://'+(c.ap_ip||'192.168.4.1')+':8080/pair');
-    $('#pair-url').textContent=url;
-    $('#pair-pass').textContent=c.ap_passphrase?('Hotspot password: '+c.ap_passphrase):'';
+    $('#pair-url').textContent=url.replace(/^https?:\/\//,'');
+    // only the TV's own page gets the passphrase (and the join QR)
+    const pass=c.ap_open ? '' : (c.ap_passphrase||'');
+    $('#pair-pass-lbl').textContent=c.ap_open?'No password (open network)':'Password';
+    $('#pair-pass').textContent=pass;
+    $('#pair-join-qr').src='/api/qr/hotspot?t='+Date.now();
     $('#pair-qr').src='/api/qr?t='+Date.now();
   }catch(e){}
 }
@@ -451,7 +509,7 @@ function onState(s){
   }
   else if(s.state==='error'){
     show('error');
-    $('#err-big').textContent='Can’t reach home';
+    $('#err-big').textContent=errTitle(s);
     $('#err-why').textContent=errText(s.error_step);
   }
 }

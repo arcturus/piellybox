@@ -133,6 +133,15 @@ Transitions are driven by a background poller (every 3s):
   [Captive portals](#captive-portals)); the result travels in the observation
   as `connectivity` (`full` / `portal` / `limited` / `none`).
 
+A WiFi connect that fails is reported in the observation as
+`connect_error` (`not_found`, `wrong_password` or `failed`, from nmcli's error
+text: *No network with SSID … found* / *… could not be found*, *Secrets were
+required, but not provided* / an invalid PSK; see
+`wifi.classify_connect_error`). `wifi_connecting` goes to `error` at once
+with the step `wrong password`; `not_found` and `failed` are retried by the
+poller (see [Pairing connect](#pairing-connect-and-the-setup-hotspot)) and,
+after the 60 s, end in `network not found` or `wifi connect timed out`.
+
 Stuck timeout is 60 s: `wifi_connecting` / `ts_connecting` go to `error`, and
 the splash falls through to the picker if a known network never connects.
 One exception: an expired Tailscale node key (`ts_login` = `key_expired`)
@@ -313,6 +322,14 @@ class InputBackend(Protocol):
   unknown networks go through pairing; known and open ones connect directly.
   `connectivity()` / `portal_url()` wrap the captive-portal probe (see
   [Captive portals](#captive-portals)).
+  Whether the hotspot is up is read from systemd, not remembered:
+  `is_ap_on()` runs `systemctl is-active piellybox-hostapd.service` (no sudo;
+  `active` / `activating` = up), cached for 2 s so a 3 s poll asks once. A
+  hostapd that exits on its own (`Restart=no`) takes the TV off the pairing
+  screen at the next poll, and a hotspot left running by an earlier
+  control-app process is shown and can be cancelled: `stop_ap()` always asks
+  systemd to stop both units. On a dev box without systemctl the last
+  `start_ap()` / `stop_ap()` result is used.
 - **TailscaleManager:** first run `tailscale up --auth-key=… --hostname=piellybox
   --accept-routes=false`, fired automatically once WiFi is up, Tailscale is
   down and `tailscale.auth_key` is set — but not while the probe reports a
@@ -375,6 +392,112 @@ Until the code and venv that root runs are root-owned (for example
 `/opt/piellybox/{src,scripts,venv}` as `root:root` 755, with `piellybox`
 writing only to its own state directory), treat `piellybox` as root-equivalent.
 
+### Pairing connect and the setup hotspot
+
+**Pairing connect.** `POST /api/pair` stores the credentials (with
+*remember* on, in `known_networks`, as before; with it off, in memory), then
+stops the hotspot, lets NetworkManager scan once (`wifi.scan()`), and asks
+the state machine for `wifi_connecting`. The poller makes the first try, and
+while the 60 s window lasts retries a `not_found` / `failed` one: 3 s after
+the last try once the network is in the scan list (the poller scans every
+tick while offline), otherwise every 10 s. A `wrong_password` ends the
+attempt at once: the TV shows *wrong password*, a password just typed on the
+pairing page with *remember* on is removed from `known_networks` again, and
+the network counts as not known for the rest of the session (picking it on
+the TV goes to phone pairing). A "remember off" password stays in memory for
+the retries of its attempt and is dropped once it worked or was turned down.
+
+**Hotspot keeper** (`_hotspot_keeper_tick` in `app.py`, every second, from
+the last poll's state — no shell-out unless it acts):
+
+- *Auto start*: offline (the last observation has no WiFi), state
+  `wifi_needed` (not the re-pick picker, which is held open while online) or
+  `error`, no connect running, and both the time in that state and the time
+  since the last input at least `setup_ap.auto_start` seconds → start the
+  hotspot; the TV shows the pairing screen (`ap_on`). Input is: any TV-remote
+  key (CEC keys through `_key_sink`, and a `{"type":"activity"}` the TV page
+  sends on every key press, which covers USB keyboards), any action from the
+  TV page, any phone-remote event, and any HTTP request from a non-loopback
+  address (a phone on the hotspot or the LAN). Input restarts the countdown;
+  it never cancels it, so a box nobody can drive always offers the hotspot.
+  A failed start is retried after another `auto_start` seconds. Snapshots
+  carry `ap_auto_start` (the seconds, or 0 when it would not apply) for the
+  picker's hint.
+- *Idle stop*: a hotspot (started by anyone, also by an earlier process) with
+  no input for `setup_ap.idle_stop` seconds, counted from when it was first
+  seen up, is stopped and the state machine goes back to `wifi_scan`, so a
+  known network back in range is joined. Without it an automatic hotspot
+  would hold the single radio for good (the watchdog leaves the radio alone
+  while it is up). The pairing page requests `/api/state` every 30 s while it
+  is open, which counts as input.
+- *Quick stop*: a hotspot the keeper started itself (`_start_ap_now(auto=
+  True)`; not one picked on the TV or left by an earlier process), on a box
+  that could join a network by itself when it started (`known_networks` in
+  `config.yaml`, or a saved NetworkManager WiFi profile), is stopped after
+  `AUTO_AP_UNUSED_S` (120 s, or `idle_stop` if shorter; never with
+  `idle_stop: 0`) when it was never used: no input since it came up and no
+  new or changed line in dnsmasq's lease file (`WifiManager.ap_leases()`, a
+  plain file read: a phone that joined). Use switches it to the normal idle
+  stop for that run. This is for a router that is slower than the Pi after a
+  power cut, or rebooting: otherwise the hotspot would hold the radio (and
+  the watchdog would skip its "saved network in range" branch) for
+  `idle_stop`. After the stop the next automatic start waits another
+  `auto_start`. Whether the `piellybox` user can read the lease file on the
+  Pi is not verified; unreadable = no leases (only input counts).
+
+`state.transition` stays pure: the keeper and the retries are side effects in
+`app.py`, and reach the state machine only through observations
+(`connect_error`, `ap_on`) and the existing actions.
+
+**Hotspot passphrase (#4).** There is no shared default. `install.sh` runs
+`apconf.py ensure-passphrase` once the venv exists: when `config.yaml` has no
+`setup_ap.passphrase` (or an unusable one) it writes a new random one; when
+it still holds the old shared default of earlier versions it replaces it and
+says so; a passphrase the user set, and `passphrase: ""` (open hotspot), are
+left alone. The passphrase is never printed by the installer. The flashable
+image's `piellybox.yaml` (`scripts/lib/preseed.py`) carries no passphrase, so
+every card makes its own on first boot. If the file still has none when the
+control app starts, it generates and saves one (and `apconf.py up` does the
+same before rendering, should the app not have managed to), so the TV and
+hostapd always use the same value. When `config.yaml` could not be used at
+all (`Config.load_failed`: not YAML, or building the settings failed) the
+box runs on defaults, and those are never saved over the file by this: a
+usable `setup_ap.passphrase` in the file as read is still used, otherwise
+only `setup_ap.passphrase` is written into the file as read (every other key
+unchanged), or into a new file when the unreadable one was moved to
+`config.yaml.corrupt`. Where even that is not safe (the unreadable file is
+still in place, or `setup_ap` is not a section) nothing is written:
+`ensure_ap_passphrase` answers `unsaved`, the app logs it, `apconf.py up`
+refuses to start the hotspot (no phone could join a passphrase only one
+process knows) and `install.sh` stops with the message. The generator
+(`config.generate_passphrase`) takes 12 characters from
+`abcdefghjkmnpqrstuvwxyz23456789` with Python's `secrets` (the OS's
+cryptographic source), in groups of four: `k7wq-3hzp-c9ma`, about 59 bits.
+`piellybox-config new-ap-passphrase` writes a new one (same alphabet), restarts
+the control app and, when the hotspot is up, the hotspot (its dnsmasq
+follows), so the new value is in effect at once.
+
+The TV's pairing screen shows two steps: a WiFi-join QR
+(`WIFI:T:WPA;S:<ssid>;P:<passphrase>;;`, `T:nopass` for an open hotspot; `\`,
+`;`, `,`, `:` and `"` escaped with a backslash — `wifi.wifi_join_payload`)
+with the SSID and the passphrase in large monospace under it, and the
+pairing-page QR with its address. The join QR is rendered by
+`GET /api/qr/hotspot`, not passed through `/api/qr?text=`, so the passphrase
+never appears in a URL or the access log.
+
+Only the local kiosk gets the passphrase: `GET /api/config` includes
+`ap_passphrase` (and `/api/qr/hotspot` answers) only when the request comes
+from loopback **and** carries no sign of another site — an `Origin` header,
+if present, must be the PiellyBox UI's own (`http://127.0.0.1:8080`,
+`http://localhost:8080`, `http://[::1]:8080`), and `Sec-Fetch-Site`, if
+present, must be `same-origin` or `none` (`_from_kiosk` in `app.py`; #1's
+rule). Chromium sends no `Origin` on a same-origin GET, but does send
+`Sec-Fetch-Site`; a loopback request with neither header comes from a local
+program, not a web page, and is accepted. Everyone else — phones on the
+hotspot, the LAN, the tailnet, a captive-portal page or Jellyfin in the
+kiosk — gets `ap_open` (whether the hotspot is open; visible to anyone in
+range anyway) but not the passphrase.
+
 State snapshots (`/ws`, `/api/state`) carry, besides the machine state:
 `portal_open`, `home_node` (the name looked for, for the status screen's
 home-node row), `config_errors` (see below) and `wifi_busy` — true while the
@@ -402,10 +525,12 @@ tailscale:
   home_node: jellyfin     # Tailscale name of the node running Jellyfin
 setup_ap:
   ssid: PiellyBox-Setup
-  passphrase: piellyboxsetup   # 8-63 chars; "" = open hotspot
+  passphrase: k7wq-3hzp-c9ma   # per box, written by install.sh; "" = open hotspot
   ip: 192.168.4.1              # a /24 is assumed
   interface: wlan0
   channel: 6                   # 2.4 GHz, 1-13
+  auto_start: 60               # s without input before the hotspot starts itself; 0 = never
+  idle_stop: 600               # s an unused hotspot stays up; 0 = never
 known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 ```
 
@@ -420,7 +545,9 @@ known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 | `tailscale.hostname` | control app → `tailscale up --hostname=…` |
 | `tailscale.home_node` | control app: the peer it looks for in `tailscale status --json` |
 | `setup_ap.ssid` | `apconf.py` (hostapd `ssid`); control app (shown on the TV pairing screen) |
-| `setup_ap.passphrase` | `apconf.py` (hostapd WPA2 passphrase; empty = open hotspot, no WPA lines); control app (shown on the TV) |
+| `setup_ap.passphrase` | `apconf.py` (hostapd WPA2 passphrase; empty = open hotspot, no WPA lines); control app (shown on the TV, in the WiFi-join QR; given only to the local kiosk). No shared default: written per box by `install.sh` (`apconf.py ensure-passphrase`), else by the control app at start; `piellybox-config new-ap-passphrase` |
+| `setup_ap.auto_start` | control app: seconds without input, offline on the picker or a WiFi error screen, before the hotspot starts by itself; 0 = never (default 60) |
+| `setup_ap.idle_stop` | control app: seconds a hotspot with no input stays up before it is stopped and the box scans again; 0 = never (default 600) |
 | `setup_ap.ip` | `apconf.py` (interface address `/24`, dnsmasq DHCP range and gateway); control app (pairing URL / QR) |
 | `setup_ap.interface` | `apconf.py` (hostapd + dnsmasq `interface`, the device taken from NetworkManager) |
 | `setup_ap.channel` | `apconf.py` (hostapd `channel`) |
@@ -430,7 +557,8 @@ Who writes it: `install.sh` (creates it from the example, or from
 `PIELLYBOX_CONFIG`, only if it does not exist; records the system's WiFi
 country when the file names none), `scripts/piellybox-config`
 (`show` / `set` for `jellyfin_url`, `jellyfin_address`, `home_node`,
-`ts_auth_key`, `wifi_country`, `ap_ssid`, `ap_passphrase`, `portal_probe_url`;
+`ts_auth_key`, `wifi_country`, `ap_ssid`, `ap_passphrase`, `ap_auto_start`,
+`ap_idle_stop`, `portal_probe_url`, plus `new-ap-passphrase`;
 atomic write, then restarts the control app, and the kiosk when
 `jellyfin_address` changes), the control app itself (atomic rewrite when a network is paired,
 the auth key is used, or the server is edited from the TV), and for the
@@ -440,8 +568,8 @@ partition, which the first boot passes to `install.sh`).
 When it is read: the control app loads it once at start; `apconf.py` reads it
 each time the hotspot starts (and validates it — `install.sh` runs the same
 validation and fails on an unusable `setup_ap` / `wifi_country`). The setup
-hotspot passphrase is a fixed default unless changed here (README → "Future
-work / not implemented").
+hotspot passphrase is the box's own (see
+[Pairing connect and the setup hotspot](#pairing-connect-and-the-setup-hotspot)).
 
 How it is read (`Config.load`, also used by `apconf.py`):
 
@@ -452,7 +580,9 @@ How it is read (`Config.load`, also used by `apconf.py`):
   `apconf.py` / `piellybox-config`: URL schemes, IP addresses, 2-letter
   country, hotspot SSID/passphrase/channel 1–13, …). A missing setting takes
   its default silently; one that is present but unusable takes its default,
-  is logged, and is listed in `config_errors`. For the two secrets
+  is logged, and is listed in `config_errors`. The hotspot passphrase has no
+  default: a missing or unusable one is replaced by a newly generated one,
+  which the next save writes to the file. For the two secrets
   (`tailscale.auth_key`, `setup_ap.passphrase`) the message names the setting
   only, never the value or the fallback: `config_errors` is served by
   `/api/state` and `/api/config` without authentication. A section that is not a mapping

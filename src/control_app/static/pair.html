@@ -89,10 +89,16 @@ goBtn.addEventListener('click', async ()=>{
       body:JSON.stringify({ssid, password:passInp.value, remember:document.getElementById('remember').checked})});
     const j=await r.json();
     // the box drops this hotspot to join the network, so the outcome shows on the TV
-    if(j.ok){ st.className='status ok'; st.textContent='✅ Sent. PiellyBox is leaving this hotspot to join '+ssid+' — check the TV.'; }
+    if(j.ok){ sent=true; st.className='status ok'; st.textContent='✅ Sent. PiellyBox is leaving this hotspot to join '+ssid+' — check the TV. If the password is wrong, the TV says so.'; }
     else { st.className='status err'; st.textContent='PiellyBox did not accept that. Try again.'; goBtn.disabled=false; }
   }catch(e){ st.className='status err'; st.textContent='Request failed.'; goBtn.disabled=false; }
 });
+
+// While this page is open, someone is setting the box up: the box stops a
+// hotspot nobody uses after a while (setup_ap.idle_stop), and any request
+// from this phone counts as use. Stops once the credentials are sent.
+let sent=false;
+setInterval(()=>{ if(!sent) fetch(BASE+'/api/state').catch(()=>{}); }, 30000);
 
 loadNets();
 </script>
