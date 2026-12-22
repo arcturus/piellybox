@@ -299,7 +299,8 @@ class LongPress:
 
     Only used when kiosk.return_key is "back_long". A CEC press of `key`
     (User Control Pressed, 0x44) is held back until its release (0x45, which
-    carries no key code): released within `hold` seconds it goes on as the
+    carries no key code, or libcec's named "key released: <key>" line):
+    released within `hold` seconds it goes on as the
     plain key, held longer it goes on as `<key>_long`. TVs that repeat the
     pressed frame while the key is down end it early: a repeat past `hold`
     fires the long press at once and the release is swallowed. Any other key
@@ -329,8 +330,9 @@ class LongPress:
                 self._fired = True        # repeated frame past the threshold
                 self.out(KeyEvent(self.key + "_long"))
             return
-        if not ev.pressed and not ev.key:
-            # a release frame (no key code): ends the held key, if any
+        if not ev.pressed and ev.key in ("", self.key):
+            # a release: the raw frame (0x45) carries no key code, libcec's
+            # named log line ("key released: back") does; ends the held key
             if self._down is None:
                 self.out(ev)
                 return

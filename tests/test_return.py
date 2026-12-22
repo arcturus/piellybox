@@ -128,6 +128,14 @@ def test_a_lost_release_is_a_short_back_before_the_next_key():
     assert out == [KeyEvent("back"), KeyEvent("down")]
 
 
+@pytest.mark.parametrize("held, want", [(0.3, "back"), (1.2, "back_long")])
+def test_named_debug_release_lines_end_the_held_back(held, want):
+    # libcec's DEBUG text (cec-client -d 16) names the released key
+    lines = ["DEBUG:   [   1]\tkey pressed: exit (d)",
+             "DEBUG:   [   2]\tkey released: exit (d)"]
+    assert feed(lines, Clock(), [0, held]) == [KeyEvent(want)]
+
+
 def test_bridge_without_a_long_key_hands_frames_over_unchanged():
     got = []
 
@@ -339,6 +347,32 @@ def test_menu_keeps_the_flag_off_when_the_kiosk_cannot_be_navigated(K):
     K.pointer.cdp.ok = False
     assert asyncio.run(K.kiosk_menu()) is False
     assert K._menu_open is False
+
+
+def test_menu_fails_when_chrome_does_not_answer(K):
+    # current_url() is None on any DevTools error: the TV may well still be
+    # on Jellyfin, so no success and no menu flag
+    ready(K, url=None)
+    assert asyncio.run(K.kiosk_menu()) is False
+    assert K._menu_open is False and K.pointer.cdp.urls == []
+    r = asyncio.run(K.api_kiosk_menu())
+    assert r.status_code == 502 and body(r) == {"ok": False, "menu_open": False}
+
+
+@pytest.mark.parametrize("state", [S.State.TS_CONNECTING, S.State.WIFI_NEEDED,
+                                   S.State.ERROR])
+def test_menu_outside_ready_leaves_the_flag_off(K, state):
+    # the PiellyBox screen already says what is wrong; once the box is back
+    # in ready the TV page must hand off to Jellyfin by itself
+    K.sm.cur = S.MachineState(state=state)
+    K.pointer.cdp.url = UI
+    assert asyncio.run(K.kiosk_menu()) is True
+    assert K._menu_open is False and K.pointer.cdp.urls == []
+    K.pointer.cdp.url = JF                       # still on Jellyfin: go home
+    assert asyncio.run(K.kiosk_menu()) is True
+    assert K._menu_open is False and K.pointer.cdp.urls == [K.HOME_URL]
+    ready(K, UI)
+    assert asyncio.run(K.api_state())["menu_open"] is False
 
 
 def test_menu_while_a_sign_in_page_is_open_closes_it(K):

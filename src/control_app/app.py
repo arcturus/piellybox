@@ -511,13 +511,21 @@ def _set_menu(on: bool) -> None:
 
 
 async def kiosk_menu() -> bool:
-    """Show the PiellyBox screens and keep them up (return key, phone)."""
+    """Show the PiellyBox screens (return key, phone). In `ready` they are
+    kept up as the menu (the flag); out of `ready` they already explain what
+    is wrong, so the flag stays off and the TV page hands off to Jellyfin by
+    itself once the box is back. False when Chrome's DevTools endpoint does
+    not answer: then nobody knows what the TV shows."""
     if _portal_open:
         return await portal_close()   # the portal screen is the PiellyBox one
-    was = _menu_open
-    _set_menu(True)
-    sm._publish()   # an open TV page switches to the menu at once
     url = await asyncio.to_thread(pointer.cdp.current_url)
+    if url is None:
+        log.warning("kiosk menu: Chrome's DevTools endpoint did not answer")
+        return False
+    was = _menu_open
+    if sm.cur.state == State.READY:
+        _set_menu(True)
+        sm._publish()   # an open TV page switches to the menu at once
     if _kiosk_elsewhere(url) and not await pointer.cdp.navigate(HOME_URL):
         _set_menu(was)
         sm._publish()

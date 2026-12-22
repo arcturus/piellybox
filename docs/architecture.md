@@ -221,7 +221,9 @@ the menu is up is kiosk state kept in `app.py`, not a machine state.
   `127.0.0.1` / `localhost`, while no sign-in page is open, is taken to be
   Jellyfin (`_on_jellyfin`); the control app asks Chrome when it needs to know.
 - **The menu flag** (`_menu_open`, in snapshots as `menu_open`): set when the
-  PiellyBox screens are asked for on purpose. In `ready` the SPA then shows
+  PiellyBox screens are asked for on purpose in `ready` (`kiosk_menu`; out
+  of `ready` it only brings the kiosk home and leaves the flag off, so the
+  hand-off still happens when the box is back). In `ready` the SPA then shows
   the status screen as a menu — *Back to Jellyfin* first and selected, then
   *Re-pick network*, *Edit server*, *Diagnostics*, the pairing buttons — and
   does not hand off. It is cleared by *Back to Jellyfin* and by a network
@@ -268,7 +270,7 @@ the menu is up is kiosk state kept in `app.py`, not a machine state.
 
 | Where | What |
 |---|---|
-| `POST /api/kiosk/menu` | the menu on the TV; `502` if the kiosk could not be navigated |
+| `POST /api/kiosk/menu` | the menu on the TV; `502` if Chrome's DevTools endpoint does not answer or the kiosk could not be navigated |
 | `POST /api/kiosk/jellyfin` | leave the menu for Jellyfin; `409` outside `ready` |
 | `/ws` actions `{type:"menu"}`, `{type:"jellyfin"}` | the same from the TV page (*Back to Jellyfin* failing outside `ready` answers `{notice: …}`) |
 | `/ws-remote` `{type:"kiosk", action:"menu"\|"jellyfin"}` | the same from the phone |

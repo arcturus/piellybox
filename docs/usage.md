@@ -378,11 +378,15 @@ Jellyfin is on the TV:
   *Re-pick network*, *Edit server*, *Diagnostics*, *Pair a phone*, *Forget
   paired phones*. It stays up until you choose something.
 - **Phone remote:** tap **⌂ PiellyBox menu on the TV** under the page's
-  header (or **Home** on the ✚ Pad).
+  header (or **Home** on the ✚ Pad). While the box is not connected the
+  button only brings the PiellyBox screen back to the TV, if Jellyfin is
+  still on it: that screen already says what is wrong, and the box goes on
+  to Jellyfin by itself once the connection is back.
 
 Back to Jellyfin: **Back** or **Home** on the TV remote, OK on **Back to
-Jellyfin**, or **▶ Back to Jellyfin on the TV** on the phone. Jellyfin opens
-still logged in. Pressing Home while "Launching Jellyfin…" is on screen keeps
+Jellyfin**, or **▶ Back to Jellyfin on the TV** on the phone. Jellyfin
+should open still logged in (the kiosk keeps its browser profile); not
+verified on a Pi yet. Pressing Home while "Launching Jellyfin…" is on screen keeps
 the menu instead. *Re-pick network* ends the menu: once the box is connected
 again it goes on to Jellyfin by itself. Leaving Jellyfin stops whatever is
 playing; where it resumes is up to Jellyfin.
