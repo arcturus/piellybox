@@ -410,9 +410,9 @@ given through `passwd-file` with the profile (system-owned secret, so a saved
 network still joins after a reboot), and the whole flow on real hardware.
 
 **Root runs only root-owned code.** Root runs code from `/opt/piellybox`:
-the `ExecStartPre`/`ExecStopPost` of `piellybox-hostapd.service` (`apconf.py
-up|down` with the venv's Python; `piellybox` may `sudo -n systemctl start`
-that unit), `piellybox-watchdog.service` (`scripts/watchdog.sh`,
+the `ExecStartPre`/`ExecStopPost` of `piellybox-hostapd.service`
+(`scripts/lib/hotspot-config.sh`, then `apconf.py up|down` with the venv's
+Python; `piellybox` may `sudo -n systemctl start` that unit), `piellybox-watchdog.service` (`scripts/watchdog.sh`,
 `User=root`), the kiosk unit's `prepare` step (`scripts/kiosk-session.sh`),
 and `piellybox-config` (`/usr/local/bin/piellybox-config` links into
 `scripts/`; admins run it with `sudo`). So `install.sh` copies `src/`,
@@ -434,21 +434,39 @@ places:
 
 `/run/piellybox` (hotspot config, the wrappers' secret files, the kiosk's
 Jellyfin pin) is root's, made at boot by `/etc/tmpfiles.d/piellybox.conf`.
-`apconf.py up` may save `config.yaml` (a hotspot passphrase the app could not
-save) as root in `/etc/piellybox`, a directory `piellybox` owns, so the
-hotspot unit is sandboxed: `ProtectSystem=strict`, `ProtectHome=yes`,
-`PrivateTmp=yes`, writable only `/etc/piellybox` and `/run/piellybox`.
+**The hotspot unit as root touches nothing in `/etc/piellybox`.** `piellybox`
+owns that directory and may start the unit, and the config writer
+(`config.py`) saves `config.yaml` through `config.yaml.tmp`, following a
+symbolic link at that name and `chown`ing through it. Earlier versions
+of this unit ran `apconf.py up` as root on `/etc/piellybox`; with no
+`setup_ap.passphrase` in the file, `up` saved one, so `piellybox` could point
+`config.yaml.tmp` at `/run/piellybox/dnsmasq.conf`, get that file, add a
+`dhcp-script` (dnsmasq runs it as root) and start the DHCP unit: root,
+without an admin. Now the unit's first step,
+`scripts/lib/hotspot-config.sh` (root), runs `apconf.py ensure-passphrase`
+**as `piellybox`** (`setpriv`), so a passphrase the app could not save is
+saved by the file's own user, then reads `config.yaml` as `piellybox` and
+writes a copy into the unit's own directory `/run/piellybox-hotspot`
+(`RuntimeDirectory=`, root's, mode 700, made on every start and removed on
+stop). `apconf.py up|down` run as root with `PIELLYBOX_CONFIG_DIR` pointing
+at that copy: whatever they save lands there, and `piellybox` can put
+nothing in that directory. If the passphrase step fails (`unsaved`), the
+unit fails, as before. The unit is also sandboxed: `ProtectSystem=strict`,
+`ProtectHome=yes`, `PrivateTmp=yes`, writable only `/etc/piellybox` (for
+the step run as `piellybox`), `/run/piellybox` and its own directory.
 `install.sh` stops the kiosk and control units (and `piellybox`'s user
 manager) before it touches the users' files, refuses a `config.yaml` that is
 a symbolic link and removes a stale `config.yaml.tmp` before root writes the
 config.
 
-What is still open: `piellybox-config` (run with `sudo`) and the control
-app's config writer (`config.py`) write `config.yaml.tmp` in `/etc/piellybox`
-without refusing a symbolic link that `piellybox` could have put at that name;
-so an admin's `sudo piellybox-config set …` can still be turned into a root
-write of `piellybox`'s choosing. None of this ownership layout has run on a
-Pi yet.
+What is still open: the config writer (`config.py`, also used by
+`piellybox-config`) still follows a symbolic link at `config.yaml.tmp` (the
+fix, `O_EXCL|O_NOFOLLOW` and `fchown`, is in `src/` and not part of this
+change; `tests/test_install_layout.py` has it as an expected failure). So an
+admin's `sudo piellybox-config set …` can still be turned into a root write
+of `piellybox`'s choosing. The hotspot unit no longer is such a path, as
+described above. None of this ownership layout, and not the hotspot unit's
+`setpriv` step, has run on a Pi yet.
 
 ### Pairing connect and the setup hotspot
 

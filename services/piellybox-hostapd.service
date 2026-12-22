@@ -4,19 +4,28 @@ After=network.target
 # NOT enabled — started/stopped on demand by the control app.
 
 [Service]
-Environment="PIELLYBOX_CONFIG_DIR=/etc/piellybox"
 # Runs as root, from root-owned code only (/opt/piellybox is root's).
-# Render /run/piellybox/{hostapd,dnsmasq}.conf from config.yaml (the single
-# source of truth), take the interface from NetworkManager, assign the address.
+# The control app's user may start this unit and owns /etc/piellybox, so root
+# reads and writes nothing there: apconf.py, as root, uses a copy of
+# config.yaml in this unit's own root-only directory (/run/piellybox-hotspot,
+# made fresh on every start and removed on stop).
+Environment="PIELLYBOX_CONFIG_DIR=/run/piellybox-hotspot"
+RuntimeDirectory=piellybox-hotspot
+RuntimeDirectoryMode=0700
+# As `piellybox`: save a hotspot passphrase in config.yaml if it has none,
+# then read config.yaml; root writes the copy (scripts/lib/hotspot-config.sh).
+ExecStartPre=/bin/sh /opt/piellybox/scripts/lib/hotspot-config.sh
+# Render /run/piellybox/{hostapd,dnsmasq}.conf from the copy (config.yaml is
+# the single source of truth), take the interface from NetworkManager, assign
+# the address.
 ExecStartPre=/opt/piellybox/venv/bin/python /opt/piellybox/src/control_app/apconf.py up
 ExecStart=/usr/sbin/hostapd /run/piellybox/hostapd.conf
 # Hand the interface back to NetworkManager for client mode.
 ExecStopPost=-/opt/piellybox/venv/bin/python /opt/piellybox/src/control_app/apconf.py down
 Restart=no
-# The control app's user may start this unit, and apconf.py may write
-# config.yaml (a passphrase the app could not save) in a directory that user
-# owns: as root, write nowhere but there and /run/piellybox (made at boot by
-# /etc/tmpfiles.d/piellybox.conf, which install.sh writes).
+# Writes: /etc/piellybox only as `piellybox` (the first step above),
+# /run/piellybox (root's, made at boot by /etc/tmpfiles.d/piellybox.conf,
+# which install.sh writes) and the unit's own directory.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

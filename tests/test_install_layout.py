@@ -428,6 +428,194 @@ def test_hostapd_unit_writes_only_config_and_run_dir():
 
 
 # ---------------------------------------------------------------------------
+# the hotspot unit: root reads and writes nothing in /etc/piellybox
+# ---------------------------------------------------------------------------
+# `piellybox` owns /etc/piellybox and may start the hotspot unit. config.py
+# writes config.yaml through config.yaml.tmp, following a link put at that
+# name (and chowning through it), so root must never write config.yaml there:
+# with ReadWritePaths covering /run/piellybox, a link to dnsmasq.conf would
+# hand `piellybox` root's DHCP config (and dnsmasq runs dhcp-script as root).
+HOTSPOT_CONFIG = ROOT / "scripts/lib/hotspot-config.sh"
+APCONF_PY = ROOT / "src/control_app/apconf.py"
+PRIVATE_DIR = "/run/piellybox-hotspot"
+
+
+def test_hostapd_unit_root_uses_only_its_own_copy_of_the_config():
+    cp = _unit(SERVICES / "piellybox-hostapd.service")
+    assert _get(cp, "Environment") == [f'"PIELLYBOX_CONFIG_DIR={PRIVATE_DIR}"']
+    assert _get(cp, "RuntimeDirectory") == ["piellybox-hotspot"]
+    assert _get(cp, "RuntimeDirectoryMode") == ["0700"]
+    assert _get(cp, "ExecStartPre") == [
+        "/bin/sh /opt/piellybox/scripts/lib/hotspot-config.sh",
+        "/opt/piellybox/venv/bin/python /opt/piellybox/src/control_app/apconf.py up"]
+    assert _get(cp, "ExecStopPost") == [
+        "-/opt/piellybox/venv/bin/python /opt/piellybox/src/control_app/apconf.py down"]
+    for key in EXEC_KEYS:
+        for cmd in _get(cp, key):
+            assert "/etc/piellybox" not in cmd, cmd
+    # the script's defaults are the unit's paths
+    src = HOTSPOT_CONFIG.read_text()
+    assert 'APP_CONF="${PIELLYBOX_APP_CONFIG_DIR:-/etc/piellybox}"' in src
+    assert 'APP_USER="${PIELLYBOX_APP_USER:-piellybox}"' in src
+    assert "PY=/opt/piellybox/venv/bin/python\n" in src
+    assert "APCONF=/opt/piellybox/src/control_app/apconf.py\n" in src
+    assert os.access(HOTSPOT_CONFIG, os.X_OK)
+
+
+def _setpriv_stub(d: Path, log: Path, ensure: str = "run") -> None:
+    """setpriv that logs its options and runs the command as this user, with
+    the unit's /opt/piellybox paths mapped onto this checkout. ensure="noop"
+    makes `apconf.py ensure-passphrase` do nothing (a passphrase removed again
+    after it ran), "fail" makes it fail."""
+    import sys
+    stub = d / "setpriv"
+    stub.write_text(f"""#!{sys.executable}
+import subprocess, sys
+args = sys.argv[1:]
+i = args.index("--")
+cmd = args[i + 1:]
+with open({str(log)!r}, "a") as f:
+    f.write("setpriv " + " ".join(args[:i]) + " :: " + " ".join(cmd) + "\\n")
+cmd = [{sys.executable!r} if w == "/opt/piellybox/venv/bin/python" else
+       {str(APCONF_PY)!r} if w == "/opt/piellybox/src/control_app/apconf.py" else w
+       for w in cmd]
+if "ensure-passphrase" in cmd and {ensure!r} != "run":
+    sys.exit(0 if {ensure!r} == "noop" else 1)
+sys.exit(subprocess.run(cmd).returncode)
+""")
+    stub.chmod(0o755)
+
+
+def _hotspot_config(tmp_path, ensure="run"):
+    log = tmp_path / "setpriv.log"
+    d = tmp_path / "stubs"
+    d.mkdir(exist_ok=True)
+    _setpriv_stub(d, log, ensure)
+    private = tmp_path / "private"
+    private.mkdir(exist_ok=True)
+    env = {"PATH": f"{d}:/usr/bin:/bin", "PIELLYBOX_APP_CONFIG_DIR": str(tmp_path / "etc"),
+           "PIELLYBOX_CONFIG_DIR": str(private)}
+    p = subprocess.run(["sh", str(HOTSPOT_CONFIG)], capture_output=True, text=True,
+                       cwd=tmp_path, timeout=60, env=env)
+    return p, (log.read_text() if log.exists() else ""), private
+
+
+def _apconf_up_as_root(tmp_path, config_dir):
+    """apconf.py up as the unit runs it (nmcli / rfkill / ip stubbed)."""
+    import sys
+    d = tmp_path / "stubs"
+    d.mkdir(exist_ok=True)
+    for name in ("nmcli", "rfkill", "ip"):
+        (d / name).write_text("#!/bin/sh\nexit 0\n")
+        (d / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}",
+           "PIELLYBOX_CONFIG_DIR": str(config_dir),
+           "PIELLYBOX_RUN_DIR": str(tmp_path / "run"), "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, str(APCONF_PY), "up"], capture_output=True,
+                          text=True, timeout=60, env=env)
+
+
+def _passphrase(path):
+    import yaml
+    return (yaml.safe_load(Path(path).read_text()).get("setup_ap") or {}).get("passphrase")
+
+
+def test_hotspot_config_saves_the_passphrase_as_the_app_user_and_copies_for_root(tmp_path):
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "etc/config.yaml").write_text("setup_ap:\n  ssid: X\n")
+    p, log, private = _hotspot_config(tmp_path)
+    assert p.returncode == 0, p.stderr
+    pw = _passphrase(tmp_path / "etc/config.yaml")
+    assert pw and pw not in p.stdout + p.stderr           # saved, not printed
+    assert "generated a new one" in p.stdout
+    # both steps as `piellybox`, the passphrase one first
+    steps = log.splitlines()
+    assert len(steps) == 2
+    assert all(s.startswith("setpriv --reuid=piellybox --regid=piellybox --init-groups ::")
+               for s in steps)
+    assert f"PIELLYBOX_CONFIG_DIR={tmp_path / 'etc'} " in steps[0]
+    assert steps[0].endswith("ensure-passphrase")
+    assert steps[1].endswith(f":: cat {tmp_path / 'etc/config.yaml'}")
+    # root's copy: the same file, owner-only, nothing left over
+    copy = private / "config.yaml"
+    assert copy.read_text() == (tmp_path / "etc/config.yaml").read_text()
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+    assert sorted(x.name for x in private.iterdir()) == ["config.yaml"]
+    # and `up` renders the passphrase the TV shows
+    p = _apconf_up_as_root(tmp_path, private)
+    assert p.returncode == 0, p.stderr
+    assert f"wpa_passphrase={pw}\n" in (tmp_path / "run/hostapd.conf").read_text()
+
+
+def test_hotspot_up_as_root_follows_no_link_the_app_user_planted(tmp_path):
+    """The attack from review: no passphrase in config.yaml (removed after the
+    first step) and config.yaml.tmp a link to a root file in /run/piellybox.
+    Root's `up` saves the passphrase it generates in its own copy only."""
+    etc, run = tmp_path / "etc", tmp_path / "run"
+    etc.mkdir()
+    run.mkdir()
+    cfg_text = "setup_ap:\n  ssid: X\n"
+    (etc / "config.yaml").write_text(cfg_text)
+    secret = run / "secrets-file"
+    secret.write_text("root's\n")
+    (etc / "config.yaml.tmp").symlink_to(secret)
+    p, _, private = _hotspot_config(tmp_path, ensure="noop")
+    assert p.returncode == 0, p.stderr
+    p = _apconf_up_as_root(tmp_path, private)
+    assert p.returncode == 0, p.stderr
+    assert secret.read_text() == "root's\n"                  # not truncated or rewritten
+    assert (etc / "config.yaml.tmp").is_symlink()
+    assert (etc / "config.yaml").read_text() == cfg_text     # root wrote nothing there
+    pw = _passphrase(private / "config.yaml")                # but in its own copy
+    assert pw and f"wpa_passphrase={pw}\n" in (run / "hostapd.conf").read_text()
+    assert not (run / "dnsmasq.conf").is_symlink()
+
+
+def test_hotspot_config_fails_when_no_passphrase_could_be_saved(tmp_path):
+    (tmp_path / "etc").mkdir()
+    (tmp_path / "etc/config.yaml").write_text("setup_ap:\n  ssid: X\n")
+    p, log, private = _hotspot_config(tmp_path, ensure="fail")
+    assert p.returncode != 0
+    assert "cat" not in log                                # stopped before the copy
+    assert list(private.iterdir()) == []
+
+
+def test_hotspot_config_fails_without_a_readable_config(tmp_path):
+    (tmp_path / "etc").mkdir()
+    p, _, private = _hotspot_config(tmp_path, ensure="noop")
+    assert p.returncode != 0
+    assert list(private.iterdir()) == []                   # no half-written copy
+
+
+def test_hotspot_config_refuses_the_app_users_directory_as_roots_copy(tmp_path):
+    env = {"PATH": "/usr/bin:/bin", "PIELLYBOX_APP_CONFIG_DIR": str(tmp_path),
+           "PIELLYBOX_CONFIG_DIR": str(tmp_path)}
+    p = subprocess.run(["sh", str(HOTSPOT_CONFIG)], capture_output=True, text=True,
+                       timeout=30, env=env)
+    assert p.returncode == 1 and "root's own copy" in p.stderr
+
+
+@pytest.mark.xfail(strict=False, reason=(
+    "follow-up (src/, outside this change): config._write opens config.yaml.tmp "
+    "with O_CREAT|O_TRUNC and os.chown()s it, following a link at that name; it "
+    "should use O_EXCL|O_NOFOLLOW (or mkstemp) and os.fchown. Until then root "
+    "(sudo piellybox-config, install.sh) must not save a config the app user "
+    "can reach while it runs."))
+def test_config_write_does_not_follow_a_link_at_the_tmp_name(tmp_path):
+    import sys
+    (tmp_path / "config.yaml").write_text("jellyfin_url: http://m:8096\n")
+    target = tmp_path / "elsewhere"
+    target.write_text("not config\n")
+    (tmp_path / "config.yaml.tmp").symlink_to(target)
+    code = ("import sys; sys.path.insert(0, 'src/control_app'); import config; "
+            "config.Config.load().save()")
+    subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, timeout=60,
+                   env={**os.environ, "PIELLYBOX_CONFIG_DIR": str(tmp_path),
+                        "PYTHONDONTWRITEBYTECODE": "1"})
+    assert target.read_text() == "not config\n"
+
+
+# ---------------------------------------------------------------------------
 # kiosk-session.sh, with stub X / Chromium / setpriv
 # ---------------------------------------------------------------------------
 def _stubs(tmp_path, log):

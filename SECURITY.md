@@ -59,10 +59,18 @@ linked issues.
   control app's user may use its display (for TV-remote keys) and, like any
   local process, drive its Chromium through DevTools on `127.0.0.1:9222`. A
   compromised Chromium can still use the unauthenticated API ([#1]) like
-  anyone on the network. **Still open:** `piellybox-config`, run with `sudo`,
-  writes a temporary file in `/etc/piellybox` without refusing a symbolic
-  link the `piellybox` user could have put there, so `piellybox` can still
-  get root through an admin's next `sudo piellybox-config set …`; and the
+  anyone on the network. The hotspot unit, which `piellybox` may start, reads
+  and writes nothing in `/etc/piellybox` as root: it saves a missing hotspot
+  passphrase as `piellybox` and runs `apconf.py` as root on a copy of the
+  config in its own root-only directory (earlier versions ran it as root on
+  `/etc/piellybox`, which let `piellybox` take over root's `/run/piellybox`
+  files through a symbolic link, and so get root; `install.sh` brings the new
+  unit).
+  **Still open:** the config writer, also used by `piellybox-config` run
+  with `sudo`, writes a temporary file in `/etc/piellybox` without refusing
+  a symbolic link the `piellybox` user could have put there, so `piellybox`
+  can still get root through an admin's next `sudo piellybox-config set …`;
+  and the
   wrappers let `piellybox` join a WiFi network, delete a WiFi profile, take
   Tailscale down or up, and log a box that is not logged in into a tailnet
   with a key of its choosing. Boxes installed before these changes get them
