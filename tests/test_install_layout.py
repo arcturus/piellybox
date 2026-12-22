@@ -109,7 +109,7 @@ def _run_piped(tmp_path, text):
         f.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\nexit 1\n')
         f.chmod(0o755)
     bash = shutil.which("bash")
-    p = subprocess.run([bash], input=text, capture_output=True, text=True, timeout=30,
+    p = subprocess.run([bash], input=text, capture_output=True, text=True, timeout=30, cwd=tmp_path,
                        env={"PATH": str(stubs), "HOME": str(tmp_path)})
     return p, (log.read_text() if log.exists() else "")
 
@@ -458,7 +458,7 @@ def _kiosk(tmp_path, *args, env_extra=None, stubs_extra=None):
     env = {"PATH": f"{d}:/usr/bin:/bin", "HOME": str(tmp_path / "home"),
            "PIELLYBOX_KIOSK_RULES": str(tmp_path / "run/kiosk-host-rules"),
            "RUNTIME_DIRECTORY": str(tmp_path / "kiosk-run"), **(env_extra or {})}
-    p = subprocess.run(["sh", str(KIOSK), *args], capture_output=True, text=True,
+    p = subprocess.run(["sh", str(KIOSK), *args], capture_output=True, text=True, cwd=tmp_path,
                        timeout=30, env=env)
     return p, (log.read_text() if log.exists() else "")
 
