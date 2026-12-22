@@ -783,3 +783,5 @@ def test_install_sets_up_hdmi_sound():
         assert f" {pkg}" in src
     assert "dtparam=audio=off" in src
     assert "asound.conf" not in src   # no hand-written ALSA config
+    # outputs start at full level (WirePlumber's default is 40%)
+    assert "device.routes.default-sink-volume = 1.0" in src

@@ -89,6 +89,15 @@ apt-get install -y -qq --no-install-recommends \
 # PipeWire runs per user, started with the kiosk's login session; make sure
 # its user units are enabled for every user (Debian normally does this).
 systemctl --global enable pipewire.socket pipewire-pulse.socket wireplumber.service >/dev/null 2>&1 || true
+# WirePlumber starts a new output at 40%, so the box sent a quiet signal and the
+# TV had to be turned up to compensate. Full level; the TV remote sets volume.
+mkdir -p /etc/wireplumber/wireplumber.conf.d
+cat > /etc/wireplumber/wireplumber.conf.d/50-piellybox.conf <<'EOF'
+# PiellyBox: outputs start at full level; volume is set on the TV.
+wireplumber.settings = {
+  device.routes.default-sink-volume = 1.0
+}
+EOF
 
 # ---- service user -----------------------------------------------------------
 log "Creating service user…"

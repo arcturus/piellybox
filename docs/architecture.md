@@ -74,7 +74,9 @@ password manager). Sound: PipeWire (`pipewire`, `pipewire-pulse`,
 plays through it — on a real Pi 4 Chromium on plain ALSA played nothing over
 HDMI while `speaker-test` did; `install.sh` also sets `dtparam=audio=off` so
 the headphone jack's card (otherwise card 0, the default) is gone and HDMI is
-the only output. Before
+the only output; `/etc/wireplumber/wireplumber.conf.d/50-piellybox.conf` makes
+outputs start at full level (WirePlumber's default is 40%, which made the TV
+need turning up), so volume is set on the TV. Before
 starting X the unit runs `chvt 7` as root: systemd-logind only gives the
 graphics devices to the session on the active console, and at boot that is
 tty1, so without it Xorg gets "paused" devices, finds no screen and exits in a
