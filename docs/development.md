@@ -316,7 +316,7 @@ Software parity is the goal, but these stay Pi-only: `scripts/install.sh`
 `scripts/build_image.sh` image), the production systemd units including the
 bare-X kiosk session and the generated-config hotspot — **on a real Pi 4,
 `install.sh` from a checkout, the kiosk, Tailscale → Jellyfin and the phone
-remote have run; the hotspot and the image have not** — real HDMI-CEC remote
+remote, the hotspot pairing and HDMI sound have run; the image has not** — real HDMI-CEC remote
 keys (watch the traffic as in [`hw/cec.md`](../hw/cec.md), extend
 `CEC_UI_COMMANDS` in `input_bridge.py`; arrows/Select captured from one real
 TV so far), Jellyfin playback performance, and client↔AP switching on the

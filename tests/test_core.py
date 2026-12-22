@@ -773,3 +773,15 @@ def test_cdp_arrow_keys_carry_codes_and_no_text(monkeypatch):
         assert [e["type"] for e in sent] == ["keyDown", "keyUp"]
         assert sent[0]["key"] == k and sent[0]["windowsVirtualKeyCode"] == vk
         assert "text" not in sent[0]
+
+
+def test_install_sets_up_hdmi_sound():
+    """HDMI sound on the Pi needs a sound server (Chromium on plain ALSA played
+    nothing over HDMI on real hardware) and the headphone jack's card gone."""
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "install.sh").read_text()
+    for pkg in ("pipewire", "pipewire-pulse", "wireplumber"):
+        assert f" {pkg}" in src
+    assert "dtparam=audio=off" in src
+    assert "asound.conf" not in src   # no hand-written ALSA config
+    # outputs start at full level (WirePlumber's default is 40%)
+    assert "device.routes.default-sink-volume = 1.0" in src

@@ -52,8 +52,9 @@ bash dev/dev.sh pdf      # regenerate docs/PiellyBox-README.pdf after editing RE
   the sudoers file `install.sh` writes — keep that list minimal.
 - **Docs state current behaviour plainly**, including what is not done or not
   verified. On a real Pi 4: `install.sh` from a checkout, the kiosk, Tailscale
-  → Jellyfin, the phone remote and CEC arrows on one TV have run; not the
-  image, the hotspot/pairing, HDMI audio or other CEC keys/TVs; captive
+  → Jellyfin, the phone remote, CEC arrows on one TV, hotspot pairing and
+  HDMI sound (PipeWire) have run; not the image, the piped install or other
+  CEC keys/TVs; captive
   portals were only tested against the simulated one. Don't claim otherwise; update README "Future work / not
   implemented" when that changes.
 - Keep README, `docs/*.md` and code comments in step with the code in the
