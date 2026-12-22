@@ -64,6 +64,11 @@ def find_chrome() -> str:
     sys.exit("no Chromium found — install one or set CHROME=/path/to/chrome-headless-shell")
 
 
+def headless(chrome: str) -> list[str]:
+    """A full Chrome or Chromium needs --headless; the headless shell already is."""
+    return [] if "headless-shell" in Path(chrome).name else ["--headless=new"]
+
+
 def http(path: str, data: bytes | None = None, method: str | None = None):
     req = urllib.request.Request(BASE + path, data=data, method=method or ("POST" if data is not None else "GET"))
     with urllib.request.urlopen(req, timeout=5) as r:
@@ -157,10 +162,14 @@ async def remote_send(ws, msg: dict) -> dict:
 async def run(out: Path, chrome: str, tmp: Path) -> None:
     kiosk = Kiosk(CDP_PORT)
     await kiosk.connect()
+    # exactly TV_SIZE: a full Chrome's window has its own frame, so
+    # --window-size alone gives a shorter page
+    await kiosk.call("Emulation.setDeviceMetricsOverride", width=TV_SIZE[0], height=TV_SIZE[1],
+                     deviceScaleFactor=1, mobile=False)
     await kiosk.wait_js("the TV page", "document.readyState==='complete' && !!document.querySelector('#app')")
 
     # 1. choose the portal network exactly as the TV page does
-    async with websockets.connect(f"ws://127.0.0.1:{APP_PORT}/ws") as tv:
+    async with websockets.connect(f"ws://127.0.0.1:{APP_PORT}/ws", origin=BASE) as tv:
         await tv.send(json.dumps({"type": "connect", "ssid": SSID}))
         wait_for("the portal state", lambda: state()["state"] == "portal")
     await kiosk.wait_js("the portal screen", "!!document.querySelector('#portal.active')")
@@ -168,7 +177,7 @@ async def run(out: Path, chrome: str, tmp: Path) -> None:
     await kiosk.shot(out / "portal-detected.png")
 
     # 2. the phone opens the sign-in page on the TV and fills it in
-    async with websockets.connect(f"ws://127.0.0.1:{APP_PORT}/ws-remote") as phone:
+    async with websockets.connect(f"ws://127.0.0.1:{APP_PORT}/ws-remote", origin=BASE) as phone:
         r = await remote_send(phone, {"type": "portal", "action": "open"})
         if not r.get("ok"):
             sys.exit(f"the app could not open the sign-in page: {r}")
@@ -192,7 +201,7 @@ async def run(out: Path, chrome: str, tmp: Path) -> None:
         # what the phone shows while the TV is on the sign-in page
         phone_png = out / "portal-remote.png"
         subprocess.run(
-            [chrome, "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+            [chrome, *headless(chrome), "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
              f"--user-data-dir={tmp}/phone-profile",
              f"--window-size={PHONE_SIZE[0]},{PHONE_SIZE[1]}", "--virtual-time-budget=8000",
              f"--screenshot={phone_png}", f"{BASE}/remote"],
@@ -234,7 +243,7 @@ def main() -> None:
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True))
             wait_for("the dev control app", lambda: state()["state"])
             procs.append(subprocess.Popen(
-                [chrome, "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+                [chrome, *headless(chrome), "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
                  f"--remote-debugging-port={CDP_PORT}", f"--user-data-dir={tmp}/kiosk-profile",
                  f"--window-size={TV_SIZE[0]},{TV_SIZE[1]}", BASE + "/"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
