@@ -26,6 +26,17 @@
 </head>
 <body>
   <h1>Jelly<b>Box</b> Setup</h1>
+
+  <!-- pairing (epic #1): shown until this phone has a token from the box -->
+  <form id="pairing" style="display:none" autocomplete="off">
+    <p class="dim" id="pairwhy">Type the code shown on the TV, so the box knows this phone is yours. You only do this once (per address of the box).</p>
+    <label for="code">Code on the TV</label>
+    <input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" />
+    <button type="submit" id="pairgo">Continue</button>
+    <div class="status" id="pst"></div>
+  </form>
+
+  <div id="setup" style="display:none">
   <p class="dim">You're connected to the setup hotspot. Pick the network you actually want to use, and type its password on this phone's keyboard.</p>
 
   <label for="ssid">Network (SSID)</label>
@@ -42,6 +53,7 @@
 
   <button id="go" disabled>Connect PiellyBox</button>
   <div class="status" id="st"></div>
+  </div>
 
 <script>
 // JB_API_BASE: where the control app lives. Empty = same origin (the real
@@ -87,6 +99,7 @@ goBtn.addEventListener('click', async ()=>{
   try{
     const r=await fetch(BASE+'/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({ssid, password:passInp.value, remember:document.getElementById('remember').checked})});
+    if(r.status===401){ goBtn.disabled=false; st.textContent=''; needCode('The box does not know this phone (any more). Type the code shown on the TV.'); return; }
     const j=await r.json();
     // the box drops this hotspot to join the network, so the outcome shows on the TV
     if(j.ok){ sent=true; st.className='status ok'; st.textContent='✅ Sent. PiellyBox is leaving this hotspot to join '+ssid+' — check the TV. If the password is wrong, the TV says so.'; }
@@ -100,7 +113,39 @@ goBtn.addEventListener('click', async ()=>{
 let sent=false;
 setInterval(()=>{ if(!sent) fetch(BASE+'/api/state').catch(()=>{}); }, 30000);
 
-loadNets();
+// ---- pairing (epic #1) ---------------------------------------------------
+// The QR on the TV carries the code after '#' (browsers never send that part
+// to the server): scanning it is the proof this phone can see the TV. Typed
+// by hand, the address has no code: then the code shown on the TV is asked.
+const pairing=document.getElementById('pairing'), setup=document.getElementById('setup'),
+      codeInp=document.getElementById('code'), pst=document.getElementById('pst');
+function needCode(why){
+  if(why) document.getElementById('pairwhy').textContent=why;
+  setup.style.display='none'; pairing.style.display='block';
+}
+function ready(){ pairing.style.display='none'; setup.style.display='block'; loadNets(); }
+async function tryPair(code){
+  pst.className='status'; pst.textContent='Checking the code…';
+  try{
+    const r=await fetch(BASE+'/api/auth/pair',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({code})});
+    const j=await r.json().catch(()=>({}));
+    if(r.ok&&j.ok){ pst.textContent=''; ready(); return; }
+    pst.className='status err';
+    pst.textContent = r.status===429 ? 'Too many wrong codes. Try again in '+(j.retry_after||60)+' s.'
+                                     : 'That code is wrong or has run out. Type the code the TV shows now.';
+  }catch(e){ pst.className='status err'; pst.textContent='Could not reach the box.'; }
+  needCode();
+}
+pairing.addEventListener('submit',e=>{ e.preventDefault(); const c=codeInp.value.trim(); if(c) tryPair(c); });
+(async()=>{
+  const m=/[#&]code=([0-9 ]{6,7})/.exec(location.hash);
+  if(m){ try{ history.replaceState(null,'',location.pathname+location.search); }catch(_){} }
+  let s=null;
+  try{ const r=await fetch(BASE+'/api/auth/status',{cache:'no-store'}); if(r.ok) s=await r.json(); }catch(_){}
+  if(s && s.required && !s.paired){ if(m) tryPair(m[1]); else needCode(); return; }
+  ready();
+})();
 </script>
 </body>
 </html>

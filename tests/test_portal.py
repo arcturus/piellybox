@@ -634,6 +634,15 @@ def A(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_ap_input0", 0.0)
     monkeypatch.setattr(mod, "_ap_used", False)
     monkeypatch.setattr(mod, "_jellyfin_reachable", lambda url: mod.ts.online)
+    # pairing (#1): a fresh token file and code per test
+    import auth
+    monkeypatch.setattr(mod, "auth_store", auth.TokenStore(tmp_path / auth.TOKENS_FILE))
+    monkeypatch.setattr(mod, "pairing", auth.Pairing(on_change=mod._pair_changed))
+    monkeypatch.setattr(mod, "pair_subs", set())
+    monkeypatch.setattr(mod, "_token_sockets", {})
+    monkeypatch.setattr(mod, "_pair_overlay_on", False)
+    monkeypatch.setattr(mod, "_show_code_at", 0.0)
+    monkeypatch.setattr(mod, "PORT", 8080)
     return mod
 
 def in_portal(A):
@@ -1107,8 +1116,16 @@ def test_api_portal_close_502_when_the_kiosk_cannot_navigate(A):
     assert r.status_code == 502 and body(r) == {"ok": False, "portal_open": True}
 
 def http_request(host="127.0.0.1", headers=None):
-    """A Starlette request as a route handler gets it (client + headers)."""
+    """A Starlette request as a route handler gets it (client + headers).
+
+    No headers given: what the TV's own page sends on a same-origin GET.
+    A Host header (127.0.0.1:8080) is added unless one is given.
+    """
     from starlette.requests import Request
+    if headers is None:
+        headers = {"Sec-Fetch-Site": "same-origin"}
+    if not any(k.lower() == "host" for k in headers):
+        headers = {"Host": "127.0.0.1:8080", **headers}
     return Request({
         "type": "http", "method": "GET", "path": "/", "query_string": b"",
         "client": (host, 50000),

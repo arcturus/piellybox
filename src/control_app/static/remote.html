@@ -53,6 +53,18 @@
   .key.wide{flex:1.6}
   .key.space{flex:5}
   .key.mod.on{background:var(--acc);color:#1a1208;border-color:var(--acc)}
+  /* pairing (epic #1): covers the remote until this phone has a token */
+  #pairbox{position:fixed;inset:0;z-index:100;background:var(--bg);display:none;align-items:center;justify-content:center;padding:20px;user-select:text}
+  #pairbox.open{display:flex}
+  #pairbox .pcard{width:min(100%,380px);display:flex;flex-direction:column;gap:12px}
+  #pairbox h2{margin:0;font-size:20px;color:var(--acc)}
+  #pairbox p{margin:0;font-size:14px;line-height:1.5;color:var(--mut)}
+  #paircode{border:1px solid var(--line);background:#151821;color:var(--fg);border-radius:10px;padding:14px;
+            font-size:26px;letter-spacing:.2em;text-align:center;font-family:ui-monospace,monospace;-webkit-user-select:text;user-select:text}
+  #paircode:focus{outline:none;border-color:var(--acc)}
+  #pairgo{flex:none;background:var(--acc);color:#1a1208;border-color:var(--acc);font-weight:700}
+  #pairshow{flex:none}
+  #pairst{min-height:20px;font-size:14px;color:var(--mut)} #pairst.bad{color:var(--bad)} #pairst.ok{color:var(--ok)}
 </style>
 </head>
 <body>
@@ -87,6 +99,17 @@
   <button id="kbtn" title="toggle virtual keyboard">⌨ Keys</button>
 </div>
 <div id="kb"></div>
+<div id="pairbox" role="dialog" aria-labelledby="pairtitle">
+  <form class="pcard" id="pairform" autocomplete="off">
+    <h2 id="pairtitle">Pair this phone</h2>
+    <p id="pairwhy">Type the code shown on the TV. You only do this once per phone.</p>
+    <input id="paircode" inputmode="numeric" autocomplete="one-time-code" maxlength="7"
+           placeholder="123 456" aria-label="code shown on the TV">
+    <button type="submit" id="pairgo">Pair</button>
+    <button type="button" id="pairshow">No code on the TV? Show it</button>
+    <div id="pairst" role="status"></div>
+  </form>
+</div>
 <script>
 const BASE=(new URLSearchParams(location.search).get('base')||'').replace(/\/$/,'');
 const proto=location.protocol==='https:'?'wss':'ws';
@@ -102,10 +125,17 @@ function send(o){
 
 let pongAt=0;
 function connect(){
+  if(pairOpen()) return;   // not paired: the box would close the socket at once
   conn.textContent='connecting…'; conn.className='';
   ws=new WebSocket(proto+'://'+host+'/ws-remote');
   ws.onopen=()=>{ pongAt=Date.now(); conn.textContent='● live'; conn.className='ok'; };
-  ws.onclose=()=>{ conn.textContent='reconnecting…'; conn.className='bad'; setTimeout(connect,1500); };
+  ws.onclose=(e)=>{
+    if(e.code===4401){   // the box does not know this phone (or forgot it)
+      showPair('This phone is not paired with the box (or the box forgot it). Type the code shown on the TV.');
+      return;
+    }
+    conn.textContent='reconnecting…'; conn.className='bad'; setTimeout(connect,1500);
+  };
   ws.onerror=()=>ws.close();
   ws.onmessage=(e)=>{ try{
     const m=JSON.parse(e.data);
@@ -113,7 +143,66 @@ function connect(){
     else if('ok' in m) portalReply(m.ok);
   }catch(_){} };
 }
-connect();
+
+// ---- pairing (epic #1) -------------------------------------------------------
+// The box lets a phone in once it has typed (or scanned) the code the TV
+// shows; it then keeps a token for this phone in a cookie for this address.
+// A QR from the TV carries the code after '#' (never sent to the server).
+const pairbox=document.getElementById('pairbox'), pairform=document.getElementById('pairform'),
+      paircode=document.getElementById('paircode'), pairst=document.getElementById('pairst'),
+      pairwhy=document.getElementById('pairwhy');
+const API=(BASE||'').replace(/\/$/,'');
+function pairOpen(){ return pairbox.classList.contains('open'); }
+function pairSay(t,cls){ pairst.textContent=t||''; pairst.className=cls||''; }
+function showPair(why){
+  if(why) pairwhy.textContent=why;
+  conn.textContent='not paired'; conn.className='bad';
+  pairbox.classList.add('open');
+}
+function hidePair(){ pairbox.classList.remove('open'); pairSay(''); }
+function codeFromHash(){
+  const m=/[#&]code=([0-9 ]{6,7})/.exec(location.hash);
+  if(!m) return '';
+  try{ history.replaceState(null,'',location.pathname+location.search); }catch(_){}
+  return m[1];
+}
+async function tryPair(code){
+  pairSay('Pairing…');
+  try{
+    const r=await fetch(API+'/api/auth/pair',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({code})});
+    const j=await r.json().catch(()=>({}));
+    if(r.ok&&j.ok){ hidePair(); connect(); pollState(); return true; }
+    if(r.status===429) pairSay('Too many wrong codes. Try again in '+(j.retry_after||60)+' s.','bad');
+    else if(r.status===403) pairSay('The box refused this page. Open it from the box’s own address.','bad');
+    else pairSay('That code is wrong or has run out. Check the TV and type the code it shows now.','bad');
+  }catch(e){ pairSay('Could not reach the box.','bad'); }
+  showPair();
+  return false;
+}
+pairform.addEventListener('submit',e=>{ e.preventDefault(); const c=paircode.value.trim(); if(c) tryPair(c); });
+document.getElementById('pairshow').onclick=async()=>{
+  try{
+    const r=await fetch(API+'/api/auth/show-code',{method:'POST'});
+    const j=await r.json().catch(()=>({}));
+    pairSay(j.ok?'The code is on the TV now.':(j.error||'Could not show the code.'), j.ok?'ok':'bad');
+  }catch(e){ pairSay('Could not reach the box.','bad'); }
+};
+async function start(){
+  const fromQr=codeFromHash();
+  let st=null;
+  try{
+    const r=await fetch(API+'/api/auth/status',{cache:'no-store'});
+    if(r.ok) st=await r.json();
+  }catch(_){ /* box unreachable: the socket's badge says so */ }
+  if(st && st.required && !st.paired){
+    if(fromQr){ await tryPair(fromQr); return; }
+    showPair();
+    return;
+  }
+  connect();
+}
+start();
 
 // Watchdog: mobile browsers freeze WebSockets in background tabs — the socket
 // then claims to be open while silently dead. Ping every 4s; no pong within
@@ -380,8 +469,10 @@ function portalReply(ok){
   pollState();
 }
 async function pollState(){
+  if(pairOpen()) return;
   try{
     const r=await fetch((BASE||'').replace(/\/$/,'')+'/api/state',{cache:'no-store'});
+    if(r.status===401){ showPair('This phone is not paired with the box (or the box forgot it). Type the code shown on the TV.'); return; }
     if(!r.ok) return;
     renderBar(await r.json());
   }catch(e){ /* box unreachable; conn badge already shows it */ }

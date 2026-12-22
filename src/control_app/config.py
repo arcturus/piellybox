@@ -130,6 +130,11 @@ def _seconds(v: str):
     return n if 0 <= n <= 86400 else None
 
 
+def _bool(v):
+    # only YAML's true/false (see yaml_loader); anything else is reported
+    return v if isinstance(v, bool) else None
+
+
 def _channel(v: str):
     try:
         n = int(v.strip())
@@ -145,6 +150,7 @@ _FIELDS = (
     (None, "jellyfin_address", "jellyfin_address", _ip_or_empty),
     (None, "wifi_country", "wifi_country", _country),
     (None, "portal_probe_url", "portal_probe_url", _probe_url),
+    (None, "require_pairing", "require_pairing", _bool),
     ("tailscale", "auth_key", "ts_auth_key", _any_str),
     ("tailscale", "hostname", "ts_hostname", _nonempty),
     ("tailscale", "home_node", "home_node", _nonempty),
@@ -161,8 +167,11 @@ _FIELDS = (
 _EMPTY_MEANS_EMPTY = {"jellyfin_address", "wifi_country", "portal_probe_url",
                       "ts_auth_key", "setup_ap_passphrase"}
 # fields whose value (bad or fallback) must never appear in errors or the log:
-# errors reach the journal, the TV and /api/state + /api/config (no auth)
+# errors reach the journal, the TV and /api/state + /api/config (every paired
+# phone, and everyone when require_pairing is off)
 _SECRET = {"ts_auth_key", "setup_ap_passphrase"}
+# true/false settings: checked as YAML booleans, not as text
+_BOOLS = {"require_pairing"}
 
 
 # Per-device hotspot passphrase (#4). Lowercase letters and digits without
@@ -248,6 +257,10 @@ class Config:
     # plain-HTTP URL that answers 204; anything else means a captive portal.
     # Empty = no captive-portal detection.
     portal_probe_url: str = "http://connectivitycheck.gstatic.com/generate_204"
+    # phones (anything but the TV's own page) must pair with a code shown on
+    # the TV before they can use the control API (epic #1). false = the open
+    # behaviour of earlier versions, for a trusted home network.
+    require_pairing: bool = True
     known_networks: dict[str, KnownNetwork] = field(default_factory=dict)
     # Not settings (excluded from comparisons):
     # problems found while loading, one line each (logged, shown on the TV)
@@ -343,8 +356,11 @@ class Config:
                     if attr == "setup_ap_passphrase":
                         c.ap_passphrase_source = "file"  # an open hotspot, on purpose
                 continue
-            s = _scalar(v)
-            good = check(s) if s is not None else None
+            if attr in _BOOLS:
+                good = check(v)
+            else:
+                s = _scalar(v)
+                good = check(s) if s is not None else None
             if good is None and attr == "setup_ap_passphrase":
                 # no shared fallback to use instead: the generated one replaces
                 # it in the file at the next save (not kept in `bad`)

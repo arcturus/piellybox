@@ -1,0 +1,236 @@
+"""Pairing in the real pages (epic #1): remote.html, pair.html and the TV's
+index.html, in headless Chrome, against the real app served by uvicorn.
+
+Run (from the repo root):  python -m pytest tests -q
+
+The managers are test_portal's fakes (nothing shells out). Chrome maps the
+name `phone.test` to 127.0.0.1, so a page opened as http://phone.test:<port>/
+is a phone: loopback underneath, but its Host and Origin are not the TV's,
+exactly like a request tunnelled in. Skipped without a Chrome/Chromium binary
+(set PIELLYBOX_CHROME to point at one).
+"""
+import asyncio
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src" / "control_app"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import state as S  # noqa: E402
+from test_portal import A  # noqa: E402,F401 — fixture
+from test_remote_page import CHROME, Cdp, _free_port, needs_chrome  # noqa: E402
+from wifi import WifiAp  # noqa: E402
+
+pytestmark = needs_chrome
+
+
+@pytest.fixture(scope="module")
+def chrome():
+    port = _free_port()
+    profile = tempfile.mkdtemp(prefix="piellybox-chrome-")
+    args = [CHROME, "--headless=new", f"--remote-debugging-port={port}",
+            f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+            "--host-resolver-rules=MAP phone.test 127.0.0.1",
+            "--window-size=400,800", "about:blank"]
+    if sys.platform.startswith("linux"):
+        args.insert(1, "--no-sandbox")
+    err = tempfile.TemporaryFile()
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=err)
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1)
+                break
+            except OSError:
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    err.seek(0)
+                    pytest.fail("headless Chrome did not come up:\n"
+                                + err.read().decode(errors="replace")[-2000:])
+                time.sleep(0.2)
+        yield port
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        err.close()
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+@pytest.fixture
+def server(A, monkeypatch):
+    """The app on a free port (no lifespan: no poller, no CDP watcher)."""
+    import uvicorn
+    port = _free_port()
+    monkeypatch.setattr(A, "PORT", port)
+    cfg = uvicorn.Config(A.app, host="127.0.0.1", port=port, lifespan="off",
+                         log_level="warning", ws="websockets-sansio")
+    srv = uvicorn.Server(cfg)
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    for _ in range(200):
+        if srv.started:
+            break
+        time.sleep(0.02)
+    yield port
+    srv.should_exit = True
+    t.join(timeout=5)
+
+
+async def open_page(c, url, ready="document.readyState==='complete'"):
+    await c.call("Page.enable")
+    await c.call("Network.enable")
+    await c.call("Network.clearBrowserCookies")
+    await c.call("Page.navigate", url=url)
+    await until(c, ready)
+
+
+async def until(c, expr, timeout=8.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            if await c.js(expr):
+                return
+        except AssertionError:
+            pass       # page between documents
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {expr}: " + str(await c.js(
+        "document.body ? document.body.innerText.slice(0,400) : ''")))
+
+
+def test_remote_pairs_with_the_code_and_keeps_working(A, chrome, server):
+    async def run():
+        async with Cdp(chrome) as c:
+            await open_page(c, f"http://phone.test:{server}/remote")
+            await until(c, "pairbox.classList.contains('open')")
+            assert await c.js("conn.textContent") == "not paired"
+            # a wrong code
+            code = A.pairing.current()[0]
+            wrong = "000000" if code != "000000" else "111111"
+            await c.js(f"paircode.value='{wrong}'; pairgo.click(); true")
+            await until(c, "pairst.className==='bad'")
+            assert "wrong" in await c.js("pairst.textContent")
+            # the code from the TV, typed with a space as the TV shows it
+            await c.js(f"paircode.value='{code[:3]} {code[3:]}'; pairgo.click(); true")
+            await until(c, "!pairbox.classList.contains('open') && conn.textContent==='● live'")
+            assert A.auth_store.count() == 1
+            # the existing controls reach the app over the paired socket
+            got = []
+
+            async def adispatch(action, *a, **k):
+                got.append(action)
+                return True
+            A.pointer.adispatch = adispatch
+            await c.js("lbtn.click(); true")
+            for _ in range(100):
+                if got:
+                    break
+                await asyncio.sleep(0.05)
+            assert got == ["click"]
+            # reloading (or a reboot of the box: the token is on disk) asks nothing
+            await c.call("Page.reload")
+            await until(c, "conn.textContent==='● live'")
+            assert not await c.js("pairbox.classList.contains('open')")
+            # forgotten (TV or piellybox-config): the next connection is refused
+            # and the page says so instead of reconnecting for ever
+            A.auth_store.revoke_all()
+            await c.js("ws.close(); true")
+            await until(c, "pairbox.classList.contains('open')")
+            assert "forgot" in await c.js("pairwhy.textContent")
+    asyncio.run(run())
+
+
+def test_remote_qr_with_the_code_pairs_without_typing(A, chrome, server):
+    async def run():
+        async with Cdp(chrome) as c:
+            code = A.pairing.current()[0]
+            await open_page(c, f"http://phone.test:{server}/remote#code={code}")
+            await until(c, "conn.textContent==='● live'")
+            assert not await c.js("pairbox.classList.contains('open')")
+            assert await c.js("location.hash") == ""     # the code is not kept in the URL
+            assert A.auth_store.count() == 1
+    asyncio.run(run())
+
+
+def test_never_paired_phone_on_the_hotspot_scans_and_sets_up(A, chrome, server):
+    A.wifi.last_scan = [WifiAp("Home", 80, True)]
+    A.wifi.ap = True
+
+    async def run():
+        async with Cdp(chrome) as c:
+            code = A.pairing.current()[0]
+            await open_page(c, f"http://phone.test:{server}/pair#code={code}")
+            await until(c, "document.getElementById('setup').style.display==='block'"
+                           " && !document.getElementById('go').disabled")
+            assert await c.js("ssidSel.value") == "Home"
+            await c.js("passInp.value='pw'; goBtn.click(); true")
+            await until(c, "st.className==='status ok'")
+    asyncio.run(run())
+    assert "Home" in A.cfg.known_networks
+
+
+def test_pair_page_without_a_code_asks_for_it(A, chrome, server):
+    async def run():
+        async with Cdp(chrome) as c:
+            await open_page(c, f"http://phone.test:{server}/pair")
+            await until(c, "document.getElementById('pairing').style.display==='block'")
+            assert await c.js("document.getElementById('setup').style.display") == "none"
+            code = A.pairing.current()[0]
+            await c.js(f"codeInp.value='{code}'; document.getElementById('pairgo').click(); true")
+            await until(c, "document.getElementById('setup').style.display==='block'")
+    asyncio.run(run())
+
+
+def test_pairing_off_needs_no_code(A, chrome, server):
+    A.cfg.require_pairing = False
+
+    async def run():
+        async with Cdp(chrome) as c:
+            await open_page(c, f"http://phone.test:{server}/remote")
+            await until(c, "conn.textContent==='● live'")
+            assert not await c.js("pairbox.classList.contains('open')")
+    asyncio.run(run())
+
+
+def test_tv_shows_the_code_and_a_new_one_once_used(A, chrome, server):
+    A.sm.cur = S.MachineState(state=S.State.WIFI_NEEDED, ap_on=True)
+
+    async def run():
+        async with Cdp(chrome) as c:
+            # the kiosk: http://127.0.0.1:<app port>/, no token
+            await open_page(c, f"http://127.0.0.1:{server}/")
+            first = A.pairing.current()[0]
+            want = f"{first[:3]} {first[3:]}"
+            await until(c, f"document.querySelector('#pairing [data-code]').textContent==={want!r}")
+            assert await c.js("document.getElementById('pair-qr').src.includes('/api/qr/pair?for=setup')")
+            # a phone uses it: the TV shows the next one
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, lambda: urllib.request.urlopen(
+                urllib.request.Request(
+                    f"http://127.0.0.1:{server}/api/auth/pair", method="POST",
+                    data=('{"code":"%s"}' % first).encode(),
+                    headers={"Content-Type": "application/json",
+                             "Host": f"phone.test:{server}"})).read())
+            await until(c, f"(t=>t.length===7 && t!=={want!r})"
+                           "(document.querySelector('#pairing [data-code]').textContent)")
+            assert await c.js("document.getElementById('toast').textContent") == "Phone paired."
+    asyncio.run(run())
+
+
+def test_tv_page_opened_on_an_unpaired_device_says_what_it_is(A, chrome, server):
+    async def run():
+        async with Cdp(chrome) as c:
+            await open_page(c, f"http://phone.test:{server}/")
+            await until(c, "document.getElementById('splash-msg').textContent.includes('/remote')")
+    asyncio.run(run())

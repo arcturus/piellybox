@@ -66,9 +66,13 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
   `dev/dev.sh portal-shots`), not mock-ups.
 - Pi-specific commands are thin wrappers, mocked in `tests/`; anything that
   shells out needs a test with the command mocked.
-- The control API has no authentication **on purpose** for now (epic #1).
-  Don't add ad-hoc auth piecemeal; don't expose new endpoints that change
-  more than the existing ones do without flagging it.
+- The control API needs a paired device (epic #1; `require_pairing`, on by
+  default): only the TV's own page (`_from_kiosk`: loopback + own origin +
+  own `Host`) goes without a token. A new route is covered by `_deny` in
+  `app.py` (default: kiosk or token, same-site only); never add it to the
+  open or pairing lists, and don't trust loopback alone, without flagging
+  it. Keep `docs/architecture.md`'s route table and the tests in
+  `tests/test_auth.py` in step.
 
 ## Open epics (GitHub issues)
 

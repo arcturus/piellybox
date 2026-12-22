@@ -25,6 +25,14 @@ wifi_country: ""
 # treated as a sign-in page. Set to "" to turn detection off.
 portal_probe_url: http://connectivitycheck.gstatic.com/generate_204
 
+# Phone pairing. true: a phone (or any device but the TV itself) must enter
+# the code shown on the TV once before it can use the remote or change
+# settings. false: anyone on the same network (WiFi, hotspot, tailnet) can,
+# as in earlier versions — only for a network you trust.
+# `sudo piellybox-config pairing off|on`; `sudo piellybox-config forget-phones`
+# makes every paired phone pair again.
+require_pairing: true
+
 tailscale:
   # One-time auth key from https://login.tailscale.com/admin/settings/keys
   # Used automatically on first connect, then cleared from this file.

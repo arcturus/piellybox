@@ -25,7 +25,7 @@
 └───────────────▲───────────────────────────────▲─────────────┘
                 │ WebSocket (live status)       │ location.href = jellyfin_url
 ┌───────────────┴───────────────────────────────┴─────────────┐
-│  Control App (FastAPI, 0.0.0.0:8080, no authentication)     │
+│  Control App (FastAPI, 0.0.0.0:8080, paired devices only)   │
 │   · StateMachine (state.py)                                 │
 │   · WifiManager (wifi.py)      → nmcli / hostapd units      │
 │   · connectivity.py            → captive-portal HTTP probe  │
@@ -44,9 +44,10 @@
         └────────────────┘            └───────────────────┘
 ```
 
-The control app has no authentication on its API, the phone remote or the
-pairing page — deliberate for now so a phone connects easily; anyone on the
-same network can drive the box (README → "Future work / not implemented").
+The control app lets the TV's own page in without a token; every other
+device pairs once with a code shown on the TV (see
+[Authentication and phone pairing](#authentication-and-phone-pairing)).
+There is no TLS: tokens travel in clear on the network.
 
 ## Kiosk session (no desktop)
 
@@ -249,7 +250,7 @@ API surface:
 | `/ws` action `{type:"portal_open"}` | same as open, from the TV screen; on failure the socket gets `{notice: …}` |
 | `/ws-remote` message `{type:"portal", action:"open"}` / `action:"close"` | same, from the phone remote |
 | state snapshots (`/ws`, `/api/state`) | carry `connectivity` and `portal_open` |
-| `GET /api/config` | `remote_url`: the phone-remote address on the current network (QR on the portal screen) |
+| `GET /api/config` | `remote_url`: the phone-remote address on the current network, shown on the portal screen; the QR there (`GET /api/qr/pair?for=remote`) adds the pairing code |
 
 Not supported: WPA-Enterprise / 802.1X, portals that need an app, networks
 that block VPNs, automatic acceptance of terms, MAC cloning. Not yet verified
@@ -283,6 +284,8 @@ class InputBackend(Protocol):
   events and typed text go through `PointerRouter` (`pointer.py`): Chromium CDP
   first (the kiosk runs with `--remote-debugging-port=9222`), `xdotool`
   fallback. Named keys without text use the same `xdotool` sink as CEC.
+  The socket needs a paired phone (see
+  [Authentication](#authentication-and-phone-pairing)).
 
 ## Connectivity backends
 
@@ -318,7 +321,8 @@ class InputBackend(Protocol):
   that is `PiellyBox-Setup` on `wlan0`, WPA2, IP 192.168.4.1, DHCP range
   .50–.150; an empty passphrase gives an open hotspot. The phone opens
   `http://192.168.4.1:8080/pair`, served from the same FastAPI process (which
-  always listens on all interfaces, without authentication). Only secured
+  always listens on all interfaces; the QR on the TV carries the pairing
+  code, see [Authentication](#authentication-and-phone-pairing)). Only secured
   unknown networks go through pairing; known and open ones connect directly.
   `connectivity()` / `portal_url()` wrap the captive-portal probe (see
   [Captive portals](#captive-portals)).
@@ -481,28 +485,157 @@ The TV's pairing screen shows two steps: a WiFi-join QR
 (`WIFI:T:WPA;S:<ssid>;P:<passphrase>;;`, `T:nopass` for an open hotspot; `\`,
 `;`, `,`, `:` and `"` escaped with a backslash — `wifi.wifi_join_payload`)
 with the SSID and the passphrase in large monospace under it, and the
-pairing-page QR with its address. The join QR is rendered by
-`GET /api/qr/hotspot`, not passed through `/api/qr?text=`, so the passphrase
-never appears in a URL or the access log.
+pairing-page QR with its address and the pairing code. The join QR is
+rendered by `GET /api/qr/hotspot`, not passed through `/api/qr?text=`, so the
+passphrase never appears in a URL or the access log; the pairing-page QR
+(`GET /api/qr/pair?for=setup`) holds `http://192.168.4.1:8080/pair#code=…`,
+so a never-paired phone that scans it is paired by that scan.
 
 Only the local kiosk gets the passphrase: `GET /api/config` includes
-`ap_passphrase` (and `/api/qr/hotspot` answers) only when the request comes
-from loopback **and** carries no sign of another site — an `Origin` header,
-if present, must be the PiellyBox UI's own (`http://127.0.0.1:8080`,
-`http://localhost:8080`, `http://[::1]:8080`), and `Sec-Fetch-Site`, if
-present, must be `same-origin` or `none` (`_from_kiosk` in `app.py`; #1's
-rule). Chromium sends no `Origin` on a same-origin GET, but does send
-`Sec-Fetch-Site`; a loopback request with neither header comes from a local
-program, not a web page, and is accepted. Everyone else — phones on the
-hotspot, the LAN, the tailnet, a captive-portal page or Jellyfin in the
-kiosk — gets `ap_open` (whether the hotspot is open; visible to anyone in
-range anyway) but not the passphrase.
+`ap_passphrase` (and `/api/qr/hotspot` answers) only for the TV's own page
+(`_from_kiosk`, see
+[Authentication](#authentication-and-phone-pairing)). Everyone else —
+paired phones on the hotspot, the LAN or the tailnet, a captive-portal page
+or Jellyfin in the kiosk — gets `ap_open` (whether the hotspot is open;
+visible to anyone in range anyway) but not the passphrase.
 
 State snapshots (`/ws`, `/api/state`) carry, besides the machine state:
 `portal_open`, `home_node` (the name looked for, for the status screen's
 home-node row), `config_errors` (see below) and `wifi_busy` — true while the
 app is changing networks (a connect running, the TV in `wifi_connecting`, or
 the setup hotspot up), read by the watchdog.
+
+## Authentication and phone pairing
+
+Epic #1. Only someone who can see the TV can control the box; the TV's own
+page needs no token. On by default (`require_pairing: true`); the owner's
+decisions: it can be switched off in `config.yaml`, and the tailnet gets no
+special trust (a tailnet address is treated like a LAN one). The code is in
+`src/control_app/auth.py` (the code and the token file, no FastAPI) and the
+`_deny` / `_ws_admit` rules in `app.py`. Not yet verified on a real Pi, TV or
+phone: so far only in tests, in desktop and headless Chrome.
+
+**Who is calling.**
+
+- *The kiosk* (`_from_kiosk`): the request's peer is loopback, **and** its
+  `Host` header is `127.0.0.1`, `localhost` or `[::1]` with the app's port,
+  **and** it comes from the PiellyBox UI's own origin: `Origin` is
+  `http://127.0.0.1:8080` / `http://localhost:8080` / `http://[::1]:8080`
+  when the browser sends one (every POST/PUT and WebSocket), otherwise
+  `Sec-Fetch-Site: same-origin` (Chromium sends no `Origin` on a same-origin
+  GET). Loopback alone is not enough: a captive-portal sign-in page or
+  Jellyfin shown in the kiosk also connects from loopback, but with its own
+  `Origin` / `Sec-Fetch-Site: cross-site`. The Host check is the DNS-rebinding
+  guard: a page whose own name was re-pointed at `127.0.0.1:8080` is
+  same-origin with itself, but its `Host` is its own name. A request
+  tunnelled or proxied in (an SSH tunnel to another port, `tailscale serve`)
+  carries another `Host` and is not the kiosk — except an SSH tunnel to the
+  very same port with the same address, which only someone who can log in
+  to the box can make.
+- *A paired device*: presents a device token, as the `piellybox_token`
+  cookie (browsers) or `Authorization: Bearer <token>` (programs).
+- *A local program* (`_local_program`): loopback, local `Host`, and none of
+  the headers browsers add (`Origin`, `Sec-Fetch-*`). May read
+  `GET /api/state` only: `watchdog.sh` and `kiosk-session.sh` poll it with
+  `curl`. Nothing else.
+- *Anybody else*: the pages, `/health` and the pairing endpoints.
+
+**Requests from another site** are refused on every API route and both
+WebSockets, with or without a token, also with `require_pairing: false`
+(`_same_origin`): an `Origin` header must equal the address the request was
+sent to (`Host`), and without one `Sec-Fetch-Site` must be absent,
+`same-origin` or `none`. A refused WebSocket is turned down before the
+upgrade (HTTP 403).
+
+**Routes.**
+
+| Route | Who |
+|---|---|
+| `GET /`, `/pair`, `/remote` (pages), `GET /health`, `/dev/*` (dev app only) | anyone |
+| `GET /api/auth/status`, `POST /api/auth/pair`, `POST /api/auth/show-code` | anyone, same-site only |
+| `GET /api/auth/code`, `GET /api/qr/pair`, `POST /api/auth/forget`, `GET /api/qr/hotspot` | the kiosk only (403 otherwise) |
+| `GET /api/state` | kiosk, paired device, or a local program |
+| everything else: `GET/PUT /api/config`, `POST /api/pair`, `POST /api/ap`, `GET /api/scan`, `GET /api/qr`, `POST /api/portal/*`, unknown paths (`/docs`, `/openapi.json`) | kiosk or paired device (401 otherwise; 403 from another site) |
+| `WS /ws`, `WS /ws-remote` | kiosk or paired device; otherwise accepted and closed at once with code **4401** (from another site: refused, HTTP 403) |
+
+`GET /api/config` still gives `ap_passphrase` only to the kiosk, and never
+returns the Tailscale auth key or WiFi passwords (only the network names).
+With `require_pairing: false` every route that needs a token is open again
+(the behaviour of earlier versions); the same-site rule and the kiosk-only
+routes stay.
+
+**The code on the TV** (`auth.Pairing`): 6 decimal digits from Python's
+`secrets`, shown as `123 456`, valid for 5 minutes (`CODE_TTL`) and for one
+pairing: a right code is used up at once and the TV fetches the next one. A
+new code is made when the TV asks for one and the last one was used or ran
+out. It is compared in constant time. The TV shows it on the hotspot
+screen (inside the pairing-page QR as `#code=…`), on the captive-portal
+screen (inside the phone-remote QR) and in a *Pair a phone* panel (status
+screen button, or when a phone asks — below). It travels in the URL's
+`#fragment`, which browsers never send to the server, so it is not in any
+access log; the pages remove it from the address bar.
+
+**Wrong codes** are rate limited for everyone together (an attacker can use
+many addresses): 5 wrong codes in a row (`MAX_FAILS`) void the code on the
+TV and refuse every code (HTTP 429, `Retry-After`) for 60 s, doubling with
+each further lockout up to an hour, until a phone pairs successfully. That
+bounds a guesser to about 5 tries an hour against a fresh 1-in-a-million
+code each time. The flip side: someone on the network can keep pairing
+locked; restarting the control app clears it.
+
+**Asking for the code from a phone.** A phone that is not paired can press
+*No code on the TV? Show it* (`POST /api/auth/show-code`, once per 10 s for
+everyone). The TV page opens the *Pair a phone* panel for 2 minutes. If the
+kiosk shows Jellyfin (its host is the `jellyfin_url` host, a server the owner
+trusts), the code is drawn over the Jellyfin page through CDP
+(`Runtime.evaluate`) and removed once used. Over any other site's page (a
+captive-portal sign-in page) it is **not** drawn, since that page could read
+it; the phone is told to press Home on the TV remote first.
+
+**Device tokens** (`auth.TokenStore`): 32 random bytes (`secrets.token_urlsafe`),
+given to the phone once as an `HttpOnly`, `SameSite=Strict` cookie that lasts
+400 days (refreshed whenever the phone checks `/api/auth/status`), never
+shown to page scripts. The box keeps only their SHA-256, with the pairing
+date and the phone's User-Agent, in `/etc/piellybox/paired-phones.json`
+(mode 600, owner kept as the directory's, i.e. the `piellybox` service
+user; at most 50, oldest dropped). Tokens do not expire on the box; they
+survive reboots. The file is re-read whenever it changes on disk, so a
+revocation from the command line counts on the next request. A file that
+cannot be read pairs nobody.
+
+**Forget paired phones.** The TV's status screen (*Forget paired phones*,
+`POST /api/auth/forget`, kiosk only) and `sudo piellybox-config
+forget-phones` empty the token file. The app also closes every WebSocket a
+token opened (code 4401); the CLI restarts the control app, which drops them
+too. A socket's token is checked again on every message it sends.
+
+**Pages.** `remote.html` and `pair.html` ask `GET /api/auth/status` first:
+not paired → a code field (pre-filled from a QR's `#code=…`, which pairs
+without typing), and a button to show the code on the TV. A `/ws-remote`
+closed with 4401, or a 401 from the API, brings that field back with "the
+box does not know this phone (any more)" instead of reconnecting for ever.
+The cookie belongs to the address the phone used: paired on the hotspot
+(`192.168.4.1`), the phone pairs again at the box's LAN or tailnet address,
+and again if the box gets another address from DHCP.
+
+**Known limits.** No TLS: the code (when typed) and the token cross the
+network in clear, so anyone who can watch the WiFi traffic (an open hotel
+network, a shared WPA2 passphrase) can copy a token. Pairing is
+all-or-nothing: a paired phone can do everything the TV page can except see
+the hotspot passphrase, show the code and forget phones. With pairing off, a
+page on another site that re-points its own name at the box (DNS rebinding)
+is not stopped by the same-site rule. The lockout above can be used to keep
+pairing blocked.
+
+**Chromium's DevTools port.** The kiosk drives its page through CDP on port
+9222 (`--remote-debugging-port=9222` in `scripts/kiosk-session.sh`, with no
+`--remote-debugging-address`): Chromium then listens on `127.0.0.1` only, so
+the port is not reachable from other hosts. Checked with a desktop Chrome
+(`lsof` shows `127.0.0.1:9222 (LISTEN)`); not yet on the Pi. To check a box:
+`sudo ss -ltnp | grep 9222` must show only `127.0.0.1:9222` (or `[::1]`),
+and from another machine `curl -m 3 http://<box>:9222/json/version` must
+fail. Any local program can still use it, and through it everything the
+kiosk can do.
 
 ## Configuration: single source of truth
 
@@ -519,6 +652,7 @@ jellyfin_url: http://jellyfin.home.ts.net:8096
 jellyfin_address: ""      # optional IP for jellyfin_url's host instead of DNS
 wifi_country: ""          # "" = keep the system's (install.sh records it here)
 portal_probe_url: http://connectivitycheck.gstatic.com/generate_204   # "" = off
+require_pairing: true     # phones pair with the TV's code; false = open (#1)
 tailscale:
   auth_key: ""            # one-time; cleared after first use
   hostname: piellybox
@@ -541,6 +675,7 @@ known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 | `jellyfin_address` | control app: where the `/health` check connects for the URL's host; `kiosk-session.sh` (Chromium `--host-resolver-rules`, read at kiosk start). Empty = DNS. For names only a home-LAN DNS server can resolve (the box does not accept subnet routes). Cleared when *Edit server* changes the URL's host |
 | `wifi_country` | `apconf.py` (`country_code` in the generated hostapd config, none when empty); `install.sh` and `piellybox-config set wifi_country` (set the system WiFi regulatory domain — only when the file names a country; when it is empty or absent `install.sh` keeps the system's, e.g. from Raspberry Pi Imager, and writes it here) |
 | `portal_probe_url` | control app: captive-portal probe (`connectivity.py`) and the URL the kiosk opens to reach the sign-in page; plain `http://` only, empty = detection off |
+| `require_pairing` | control app: `true` (default, also when the key is missing) = every device but the TV's own page needs a device token from pairing; `false` = no token needed, as before #1. Only YAML `true` / `false`. `piellybox-config pairing on\|off` |
 | `tailscale.auth_key` | control app → `tailscale up --auth-key=…`, then cleared from the file |
 | `tailscale.hostname` | control app → `tailscale up --hostname=…` |
 | `tailscale.home_node` | control app: the peer it looks for in `tailscale status --json` |
@@ -558,7 +693,9 @@ Who writes it: `install.sh` (creates it from the example, or from
 country when the file names none), `scripts/piellybox-config`
 (`show` / `set` for `jellyfin_url`, `jellyfin_address`, `home_node`,
 `ts_auth_key`, `wifi_country`, `ap_ssid`, `ap_passphrase`, `ap_auto_start`,
-`ap_idle_stop`, `portal_probe_url`, plus `new-ap-passphrase`;
+`ap_idle_stop`, `portal_probe_url`, plus `new-ap-passphrase`, `pairing
+on|off` for `require_pairing`, and `forget-phones`, which empties
+`paired-phones.json` next to the config file;
 atomic write, then restarts the control app, and the kiosk when
 `jellyfin_address` changes), the control app itself (atomic rewrite when a network is paired,
 the auth key is used, or the server is edited from the TV), and for the
@@ -585,7 +722,8 @@ How it is read (`Config.load`, also used by `apconf.py`):
   which the next save writes to the file. For the two secrets
   (`tailscale.auth_key`, `setup_ap.passphrase`) the message names the setting
   only, never the value or the fallback: `config_errors` is served by
-  `/api/state` and `/api/config` without authentication. A section that is not a mapping
+  `/api/state` and `/api/config` to every paired phone (to anyone on the
+  network with `require_pairing: false`). A section that is not a mapping
   (`tailscale: x`) counts as unusable for all its settings. Under
   `known_networks`, a bare string (`Home: pw`) is used as the password and
   reported; anything else unusable is skipped and reported.

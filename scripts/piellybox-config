@@ -12,6 +12,9 @@
 #   sudo piellybox-config set ap_ssid MyBox-Setup
 #   sudo piellybox-config set ap_passphrase "something-long"     ("" = open)
 #   sudo piellybox-config new-ap-passphrase   (a new random one; prints it)
+#   sudo piellybox-config forget-phones   (every paired phone must pair again)
+#   sudo piellybox-config pairing [on|off]  (phones need the TV's code; off =
+#                                        anyone on the network, no pairing)
 #   sudo piellybox-config set ap_auto_start 60  (s without input before the
 #                                        hotspot starts itself; 0 = never)
 #   sudo piellybox-config set ap_idle_stop 600  (s an unused hotspot stays up;
@@ -179,6 +182,47 @@ elif mode == "gen":
     print(new_passphrase())
 elif mode == "check":
     print(clean(args[0], args[1]))
+elif mode == "forget":
+    # every paired phone's token goes (epic #1): the same file the control
+    # app reads (auth.TOKENS_FILE), emptied atomically, owner and mode kept
+    import json
+    tp = os.path.join(d, "paired-phones.json")
+    try:
+        with open(tp) as f:
+            n = len((json.load(f) or {}).get("devices") or {})
+    except (OSError, ValueError, AttributeError):
+        n = 0
+    os.makedirs(d, exist_ok=True)
+    st = os.stat(tp if os.path.exists(tp) else d)
+    fd = os.open(tp + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"devices": {}}, f)
+        f.flush(); os.fsync(f.fileno())
+    try:
+        os.chown(tp + ".tmp", st.st_uid, st.st_gid)
+    except OSError:
+        pass
+    os.replace(tp + ".tmp", tp)
+    print(n)
+elif mode == "pairing":
+    # require_pairing (default true): phones must pair with the TV's code
+    if not args:
+        print("off" if raw.get("require_pairing") is False else "on")
+        sys.exit(0)
+    if args[0] not in ("on", "off"):
+        sys.exit("usage: piellybox-config pairing [on|off]")
+    raw["require_pairing"] = args[0] == "on"
+    os.makedirs(d, exist_ok=True)
+    st = os.stat(p if os.path.exists(p) else d)
+    fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        yaml.safe_dump(raw, f, sort_keys=False, allow_unicode=True)
+        f.flush(); os.fsync(f.fileno())
+    try:
+        os.chown(p + ".tmp", st.st_uid, st.st_gid)
+    except OSError:
+        pass
+    os.replace(p + ".tmp", p)
 elif mode in ("set", "newpass"):
     if mode == "newpass":
         pairs = [("ap_passphrase", new_passphrase())]
@@ -303,6 +347,26 @@ case "$cmd" in
     cfg newpass | head -n1 | sed 's/^/new setup hotspot passphrase: /'
     apply_changes ap_passphrase
     ;;
+  forget-phones)
+    # revoke every paired phone; the restart closes their open connections
+    n="$(cfg forget)"
+    echo "forgot $n paired phone(s); each must pair again with the code on the TV"
+    apply_changes paired_phones
+    ;;
+  pairing)
+    case "${2:-}" in
+      "") echo "phone pairing: $(cfg pairing)" ;;
+      on|off)
+        cfg pairing "$2"
+        if [ "$2" = off ]; then
+          echo "phone pairing off: anyone on the same network can control the box"
+        else
+          echo "phone pairing on: phones need the code shown on the TV"
+        fi
+        apply_changes require_pairing ;;
+      *) echo "usage: piellybox-config pairing [on|off]" >&2; exit 1 ;;
+    esac
+    ;;
   setup)
     [ -t 0 ] || { echo "setup is interactive — run it in a terminal (or use 'set')" >&2; exit 1; }
     echo "PiellyBox setup — press Enter to keep the value in [brackets]."
@@ -348,6 +412,6 @@ case "$cmd" in
     apply_changes "${keys[@]}"
     ;;
   *)
-    echo "usage: piellybox-config show | get <key> | setup | new-ap-passphrase | set <$KEYS> <value>" >&2
+    echo "usage: piellybox-config show | get <key> | setup | new-ap-passphrase | forget-phones | pairing [on|off] | set <$KEYS> <value>" >&2
     exit 1;;
 esac

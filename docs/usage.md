@@ -179,8 +179,10 @@ pin off. Changing the server's host from the TV (*Edit server*) clears the pin.
    **1 — join this box's WiFi**: scan the first code with the phone's camera to
    join the hotspot without typing (Android and iOS cameras read WiFi codes),
    or join `PiellyBox-Setup` by hand with the password shown in large letters
-   under it. **2 — open the setup page**: scan the second code (or open
-   `http://192.168.4.1:8080/pair`), pick the target network, type its password
+   under it. **2 — open the setup page**: scan the second code — it also
+   carries a one-time pairing code, so scanning it is all the phone needs to
+   be let in — or open `http://192.168.4.1:8080/pair` and type the 6-digit
+   code shown under the address. Pick the target network, type its password
    on the phone's keyboard. The phone is told to check the TV: the box drops
    the hotspot to join the network, so the result shows there.
    *Back* on the TV remote cancels and returns to the picker.
@@ -285,7 +287,10 @@ Two ways to change a setting:
    | `portal_probe_url` | `portal_probe_url` | captive-portal check: a plain `http://` URL that answers `204 No Content` (`https://` is rejected); `""` turns detection off. Not asked by `setup` |
 
    `show` also prints `ts_hostname` (`tailscale.hostname`), which has no `set`
-   key.
+   key. Phone pairing (`require_pairing`) has its own commands:
+   `sudo piellybox-config pairing [on|off]` and
+   `sudo piellybox-config forget-phones` (see
+   [Phone as mouse + keyboard](#3-phone-as-mouse--keyboard)).
 
 2. **Edit the file** (`sudo nano /etc/piellybox/config.yaml`), then
    `sudo systemctl restart piellybox-control`. This is the only way to change
@@ -402,9 +407,9 @@ code / address for the phone remote. There is no timeout on this screen.
 
 What to do:
 
-1. Put your phone on the **same WiFi** and scan the QR on the TV (or type the
-   address shown under it) — that opens the
-   [phone remote](#3-phone-as-mouse--keyboard). The phone may ask you to sign
+1. Put your phone on the **same WiFi** and scan the QR on the TV — that opens
+   the [phone remote](#3-phone-as-mouse--keyboard) and pairs the phone (or
+   type the address shown under it, then the code under that). The phone may ask you to sign
    in to the network first; that sign-in is the phone's own and does not
    cover the box.
 2. Choose **Open sign-in page** with the TV remote (←/→, OK), or tap **Show
@@ -471,6 +476,29 @@ http://<pi-address>:8080/remote
 
 (on a dev VM: `http://127.0.0.1:18080/remote?base=http://127.0.0.1:18080`)
 
+**Pairing (once per phone).** The first time, the page asks for the 6-digit
+code shown on the TV. Where the TV shows it:
+
+- on the phone setup (hotspot) screen and the "This WiFi needs sign-in"
+  screen, inside the QR codes — scanning one pairs the phone without typing;
+- on the status screen: **Pair a phone** opens a panel with a QR and the code;
+- anywhere else (Jellyfin playing, for example): tap **No code on the TV?
+  Show it** on the phone; the code appears on the TV for 2 minutes (over
+  Jellyfin, in the top corner). It is not shown over another site's page,
+  such as a hotel sign-in page: press Home on the TV remote first.
+
+A code works once and for 5 minutes; the TV shows the next one by itself.
+After 5 wrong codes in a row, codes are refused for a minute (longer if it
+happens again). The phone then stays paired, also after the box reboots —
+but per address: a phone paired on the setup hotspot (`192.168.4.1`) pairs
+again at the box's address on your WiFi, and again if that address changes.
+If the box forgets the phone (below), the page says so and asks for a new
+code.
+
+**Forgetting paired phones:** *Forget paired phones* on the TV's status
+screen, or `sudo piellybox-config forget-phones` over SSH. Every phone must
+pair again; open remotes are cut off at once.
+
 - **Touchpad** — drag to move the cursor (an orange dot on the TV shows exactly
   where you're pointing), tap to click, mouse wheel or the *Scroll* button for
   scroll; *Click* / *Right* buttons click at the cursor.
@@ -506,10 +534,20 @@ D-pad's arrows, OK (Enter) and Back (Escape) included; its Home is the named
 key the TV remote sends, so it also leaves a sign-in page. The TV remote's keys
 go through `xdotool`. Both remotes can be used at once.
 
-The control app listens on all interfaces (`0.0.0.0:8080`) and has **no
-authentication**: anyone on the same network as the Pi can open the remote or
-call the API. Only use it on networks you trust. (Deliberate for now — see
-"Future work / not implemented" in the [README](../README.md).)
+The control app listens on all interfaces (`0.0.0.0:8080`). Only the TV's own
+screen and paired phones can use it; over the tailnet a phone pairs just as
+on the WiFi. There is **no encryption** (plain HTTP): on a network where
+others can watch the traffic (an open hotel WiFi), someone could copy a
+paired phone's token. To turn pairing off on a home network you trust
+(anyone on it can then drive the box, as in earlier versions):
+
+```bash
+sudo piellybox-config pairing off     # `pairing on` turns it back on; `pairing` shows it
+```
+
+The details and remaining limits are in
+[`architecture.md`](architecture.md#authentication-and-phone-pairing). Not
+yet tried on a real phone or Pi: so far in desktop and headless Chrome only.
 
 ## 4. Maintenance & troubleshooting
 
@@ -526,6 +564,9 @@ call the API. Only use it on networks you trust. (Deliberate for now — see
 | TV says "This WiFi needs sign-in" but the network has none | The network blocks or rewrites the test address. If home is reachable anyway the box moves on by itself; otherwise set another `portal_probe_url`, or `""` to turn detection off. |
 | Signed in, but then "Can't reach home" | The network probably blocks VPNs, so Tailscale cannot connect — not supported. Check from a phone on the same WiFi whether Tailscale works there. |
 | "Could not open the sign-in page on this screen" | The control app could not reach the kiosk browser (DevTools connection on port 9222). `sudo systemctl restart piellybox-kiosk`, then try again. |
+| Phone remote asks for a code | The phone is not paired at this address (new phone, the box's address changed, or the phones were forgotten). Type the code on the TV, or tap *No code on the TV? Show it*. |
+| "Too many wrong codes" | Wait the time shown (a minute at first, longer after repeated mistakes); a successful pairing resets it, and so does `sudo systemctl restart piellybox-control`. |
+| *Show it* says the TV shows another page | A hotel sign-in page is on the TV: press Home on the TV remote, then try again. |
 | Sign-in page is on the TV and you want out | **Home** on the TV remote, or *Back to PiellyBox* on the phone remote. |
 | Forget a saved network | Remove its entry under `known_networks:` in `/etc/piellybox/config.yaml`, delete its NetworkManager profile (`sudo nmcli connection delete id <name>` — the watchdog reconnects saved profiles; `nmcli connection show` lists them, and a network set up in Raspberry Pi Imager is called `preconfigured`), restart the control service. |
 | "Settings problem" bar on the TV | A setting in `config.yaml` could not be used and its default is in use; the bar shows the first one, *Diagnostics* all. Fix the file (`sudo piellybox-config show`, `set …`) or edit it and `sudo systemctl restart piellybox-control`. |

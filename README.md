@@ -223,9 +223,10 @@ IP, home-node and Jellyfin reachability in five lines.
 
 **Phone-as-mouse remote** — open `http://<pi-ip>:8080/remote` on any device on the
 same network: drag = move (orange dot on the TV shows exactly where you point),
-tap/click, scroll, plus a virtual keyboard for typing. The control app listens on
-`0.0.0.0:8080` and its API has **no authentication** — anyone on the same network
-can drive the box.
+tap/click, scroll, plus a virtual keyboard for typing. A phone pairs once with a
+6-digit code the TV shows (scanning a QR from the TV does it without typing);
+only the TV's own screen and paired phones can use the control app. Pairing can
+be turned off on a trusted network (`sudo piellybox-config pairing off`).
 ![remote](docs/screenshots/remote.png)
 
 **Phone D-pad** — *✚ Pad* on the remote swaps the touchpad for arrows, OK, Back
@@ -321,10 +322,14 @@ banner, troubleshooting) → [`docs/usage.md`](docs/usage.md).
 
 Current behaviour, stated plainly, and what would change it:
 
-- **No authentication.** The control API, the phone remote (`/remote`) and the
-  pairing page (`/pair`) are open to anyone on the same network — deliberate
-  for now, so connecting a phone is easy. Anyone on that network can drive the
-  box. *Future:* some form of pairing/auth.
+- **Phone pairing, but no encryption.** Phones pair once with a code shown on
+  the TV and then hold a token; everything else on the network (and on the
+  tailnet) is refused, as are requests from other websites. The control app
+  speaks plain HTTP, so the token crosses the network in clear: someone who
+  can watch the WiFi traffic (an open hotel network) could copy it. A paired
+  phone can do everything the TV can. Pairing is not yet tried on a real
+  phone or Pi. *Future:* TLS, per-device revocation (today it is all
+  phones at once).
 - **No way back from Jellyfin.** Once the kiosk has navigated to Jellyfin it
   stays there; Back/Home on the remote does not return to the PiellyBox
   screens. *Future:* a way back to the status screen.
