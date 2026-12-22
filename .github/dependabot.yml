@@ -1,0 +1,18 @@
+version: 2
+updates:
+  # Python dependencies of the control app (requirements.txt pins the direct
+  # ones, constraints.txt everything they pull in). Each update still needs
+  # the tests and, for runtime packages, a check on a Pi before merging.
+  - package-ecosystem: pip
+    directory: /src/control_app
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

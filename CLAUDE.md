@@ -42,6 +42,9 @@ bash dev/dev.sh pdf      # regenerate docs/PiellyBox-README.pdf after editing RE
 
 ## Rules of the house
 
+Human contributors get these rules, plus setup, issue and PR guidance, from
+`CONTRIBUTING.md`; keep the two copies in step.
+
 - **One config file**: `/etc/piellybox/config.yaml` (template
   `config/config.example.yaml`) is the single source of truth. Never add
   hand-edited system config files; generate them from it (as `apconf.py`

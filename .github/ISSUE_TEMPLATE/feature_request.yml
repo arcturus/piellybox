@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest something PiellyBox should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation (where the box is, what network, what TV) and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+  - type: markdown
+    attributes:
+      value: |
+        Some larger pieces are already tracked as epics (authentication #1, returning from Jellyfin #2, captive portals #3, per-device hotspot passphrase #4, …) — check the open issues first.

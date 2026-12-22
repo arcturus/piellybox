@@ -1,0 +1,59 @@
+name: Bug report
+description: Something on the box or in the app doesn't work as the docs say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems go through private reporting instead — see SECURITY.md.
+        Before pasting logs, check them for WiFi passwords and Tailscale auth keys and remove them.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Steps to reproduce, the screen the box was on, and what you saw.
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How did you install it?
+      options:
+        - install.sh from a checkout
+        - install.sh piped from curl
+        - flashable image (build_image.sh)
+        - not on a Pi (dev/dev.sh run, dev VM or tests)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PiellyBox version
+      description: Commit or tag you installed (`git rev-parse --short HEAD` in the checkout), or the date if you don't know.
+  - type: input
+    id: pi
+    attributes:
+      label: Raspberry Pi model
+      placeholder: Raspberry Pi 4 Model B, 4 GB
+  - type: input
+    id: os
+    attributes:
+      label: OS release
+      description: Output of `grep PRETTY_NAME /etc/os-release` and `uname -m`.
+      placeholder: Debian GNU/Linux 13 (trixie), aarch64
+  - type: input
+    id: tv
+    attributes:
+      label: TV / projector make and model
+      description: Needed when the TV remote (HDMI-CEC), picture or sound is involved.
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics screen
+      description: Status screen → Diagnostics, the five lines it shows (or a photo).
+  - type: textarea
+    id: log
+    attributes:
+      label: Control app log
+      description: "`journalctl -u piellybox-control -b --no-pager | tail -n 200` (remove secrets first)."
+      render: text

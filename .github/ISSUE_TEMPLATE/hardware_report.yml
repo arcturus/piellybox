@@ -1,0 +1,40 @@
+name: Hardware report
+description: Tell us how PiellyBox ran on your Pi, OS or TV (works or not) — only a Pi 4 has been tested so far.
+body:
+  - type: input
+    id: pi
+    attributes:
+      label: Raspberry Pi model
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS release
+      description: Output of `grep PRETTY_NAME /etc/os-release` and `uname -m`.
+    validations:
+      required: true
+  - type: input
+    id: tv
+    attributes:
+      label: TV / projector make and model
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked
+      options:
+        - label: install.sh finished
+        - label: the kiosk came up on the TV
+        - label: WiFi picker / joining a known network
+        - label: setup hotspot + phone pairing
+        - label: Tailscale → Jellyfin
+        - label: TV remote arrows / OK (HDMI-CEC)
+        - label: TV remote Back / Home / other keys
+        - label: phone remote
+        - label: sound over HDMI
+        - label: video playback without stutter
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: What didn't work, anything you had to change, the version (commit) you installed.

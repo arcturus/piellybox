@@ -9,6 +9,40 @@ No keyboard, no mouse required. The TV's own remote drives the PiellyBox
 screens and Jellyfin over HDMI-CEC (arrows checked on one real TV so far — see
 [`hw/cec.md`](hw/cec.md)); your phone is a second mouse/keyboard.
 
+PiellyBox is an independent project. It is not affiliated with, endorsed by or
+sponsored by the Jellyfin project or Raspberry Pi Ltd; it runs on a Raspberry
+Pi and works with a Jellyfin server you already have. Raspberry Pi is a
+trademark of Raspberry Pi Ltd.
+
+## Requirements
+
+- **A Raspberry Pi 4** with its power supply (the official 5 V / 3 A USB-C one
+  or equivalent) and a microSD card for the OS.
+- **Raspberry Pi OS Lite (64-bit), Debian 13 "trixie"** — no desktop needed.
+- **A Jellyfin server you already run**, reachable over Tailscale (PiellyBox
+  is only a player for it; it does not include a server).
+- **A Tailscale account** with that server on your tailnet, and an auth key
+  for the box (from the Tailscale admin console).
+- **A TV or projector with HDMI.** HDMI-CEC lets the TV remote drive the box;
+  without it, a phone browser on the same network is the remote.
+- **A phone with a browser**, for typing WiFi passwords and as a mouse/keyboard.
+- **Time:** expect very roughly half an hour to an hour for a first install
+  from a checkout, most of it package downloads (an estimate, not measured).
+
+What has been tried, and on what:
+
+| Hardware / OS | Status |
+|---|---|
+| Raspberry Pi 4 + Raspberry Pi OS Lite 64-bit (trixie) | tested: `install.sh` from a checkout, kiosk, Tailscale → Jellyfin, phone remote, hotspot pairing, HDMI sound |
+| Other Raspberry Pi models (Pi 5, Pi 3, Zero 2 W, …) | unknown — never run |
+| Raspberry Pi OS bookworm, 32-bit, or with a desktop | unknown — never run |
+| TVs over HDMI-CEC | arrow keys checked on one TV ([`hw/cec.md`](hw/cec.md)); other keys and TVs unknown |
+| Flashable image (`build_image.sh`) and the piped install | not yet run on real hardware |
+| Develop workflow | tests: Python 3.11+ (CI runs them on Linux); `dev/dev.sh run` needs no Pi; the QEMU dev VM needs Linux + KVM |
+
+If you run it on something not listed, an issue saying how it went is welcome
+(see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
+
 ## Three ways to use this repo
 
 | Workflow | For | Start here |
@@ -234,11 +268,15 @@ scripts/           install.sh (the one installer: from a checkout or piped),
                    boot) + lib/ (its helpers and the first-boot unit),
                    kiosk-session.sh (the kiosk's X session: Chromium only),
                    piellybox-config (host CLI), watchdog.sh
-hw/                hardware notes: power, case, HDMI-CEC enablement
+hw/                hardware notes: cec.md (HDMI-CEC enablement and what has
+                   been checked on a real TV)
 docs/              usage.md — end-user guide (setup, TV remote, phone mouse,
                    troubleshooting) · architecture.md — state machine + input
                    backends · development.md — dev VM workflow
+dev/               dev shim (run_dev.py), QEMU dev VM harness (qemu/), fake
+                   CEC, simulated captive portal, screenshot/PDF tooling
 tests/             unit tests with mocked nmcli/tailscale/cec-client
+.github/           CI (pytest + shellcheck), issue/PR templates, Dependabot
 ```
 
 ## First-run setup
@@ -310,3 +348,14 @@ Current behaviour, stated plainly, and what would change it:
   on a real Pi: the other CEC keys and other TVs, the flashable image and its
   first boot, the piped install, and real captive portals. The dev VM does not
   exercise `install.sh` or the production units.
+
+## License
+
+PiellyBox is free software, licensed under the GNU General Public License,
+version 3 or (at your option) any later version (`GPL-3.0-or-later`). The full
+text is in [`LICENSE`](LICENSE). Copyright © 2026 Francisco Jordano and
+contributors.
+
+Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md). To report
+a security problem, see [`SECURITY.md`](SECURITY.md) rather than opening a
+public issue.
