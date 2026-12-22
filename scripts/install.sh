@@ -74,6 +74,9 @@ fi
 # Display stack: bare Xorg + xinit, no desktop / display manager / window
 # manager. xserver-xorg-legacy provides the Xorg wrapper that lets the kiosk
 # service start the X server. dnsmasq-base = the binary without its own service.
+# Sound: PipeWire (+ its PulseAudio server and WirePlumber). Without a sound
+# server Chromium on a Pi 4 plays nothing over HDMI — on real hardware it
+# opened no ALSA device at all, while speaker-test on the same default worked.
 apt-get install -y -qq --no-install-recommends \
   python3 python3-venv sudo \
   network-manager rfkill iw \
@@ -81,7 +84,11 @@ apt-get install -y -qq --no-install-recommends \
   tailscale \
   xserver-xorg xserver-xorg-legacy xinit x11-xserver-utils \
   chromium fonts-dejavu-core fonts-noto-color-emoji \
-  cec-utils xdotool
+  cec-utils xdotool \
+  pipewire pipewire-pulse wireplumber
+# PipeWire runs per user, started with the kiosk's login session; make sure
+# its user units are enabled for every user (Debian normally does this).
+systemctl --global enable pipewire.socket pipewire-pulse.socket wireplumber.service >/dev/null 2>&1 || true
 
 # ---- service user -----------------------------------------------------------
 log "Creating service user…"
@@ -194,6 +201,17 @@ if [ -f "$CFG_BOOT" ]; then
   grep -q '^cec_enable=1' "$CFG_BOOT" || printf '\n# PiellyBox: HDMI-CEC\ncec_enable=1\nhdmi_hotplug_bounce=200\n' >> "$CFG_BOOT"
 else
   log "  (no config.txt found; enable CEC per hw/cec.md)"
+fi
+
+log "Sound over HDMI only (onboard headphone jack off)…"
+# With the jack's sound device present it is card 0, and the default output
+# goes to it instead of the TV. An appliance on a TV has no use for it.
+if [ -f "$CFG_BOOT" ]; then
+  if grep -q '^dtparam=audio=' "$CFG_BOOT"; then
+    sed -i 's/^dtparam=audio=.*/dtparam=audio=off/' "$CFG_BOOT"
+  else
+    printf '\n# PiellyBox: sound over HDMI only\ndtparam=audio=off\n' >> "$CFG_BOOT"
+  fi
 fi
 
 # ---- services ---------------------------------------------------------------
