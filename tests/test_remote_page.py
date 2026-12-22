@@ -285,6 +285,46 @@ def test_existing_controls_still_send(browser):
     asyncio.run(run())
 
 
+TAP = ("(el=>{for(const t of ['pointerdown','pointerup'])"
+       "el.dispatchEvent(new PointerEvent(t,{bubbles:true,cancelable:true}))})")
+
+
+@needs_chrome
+@pytest.mark.parametrize("action, then", [
+    (f"{TAP}(document.getElementById('ddown'))", [{"type": "key", "key": "ArrowDown"}]),
+    (f"{TAP}(pad)", [{"type": "click", "button": "left"}]),
+    ("lbtn.click()", [{"type": "click", "button": "left"}]),
+    ("pad.dispatchEvent(new WheelEvent('wheel',{deltaY:120,cancelable:true}))",
+     [{"type": "wheel", "dy": 120}]),
+    ("tbs.click()", [BS]),
+    (f"kbtn.click(); {TAP}([...kb.querySelectorAll('.key')].find(b=>b.textContent==='a'))",
+     [K("a")]),
+    (f"kbtn.click(); {TAP}([...kb.querySelectorAll('.key')].find(b=>b.textContent==='⌫'))",
+     [BS]),
+])
+def test_word_still_composing_goes_out_before_other_controls(browser, action, then):
+    """Gboard leaves a typed word composing; the D-pad, touchpad, buttons and
+    ⌨ Keys keep the field focused, so they must send that word first (else it
+    lands later in whatever TV field has focus by then)."""
+    url, port = browser
+
+    async def run():
+        async with Cdp(port) as c:
+            await _open_remote(c, url)
+            await c.js("typer.focus(); true")
+            await c.call("Input.imeSetComposition", text="user",
+                         selectionStart=4, selectionEnd=4)
+            assert await c.sent() == []
+            await c.js(f"{action}; true")
+            assert await c.sent() == [K(ch) for ch in "user"] + then
+            assert await c.js("typer.value") == ""
+            # the composition is over: nothing is sent twice, typing goes on
+            await c.call("Input.insertText", text="x")
+            assert await c.sent() == [K("x")]
+            assert await c.js("typer.value") == ""
+    asyncio.run(run())
+
+
 @needs_chrome
 def test_messages_type_into_the_tv_field_through_cdp(browser):
     """What the page sends, replayed the way app.py routes it (CdpSink.key),

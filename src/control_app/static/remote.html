@@ -130,7 +130,7 @@ document.addEventListener('visibilitychange',()=>{
 
 // Pointer Events: unified touch (phone) + mouse (desktop demo) on the pad.
 pad.addEventListener('pointerdown',e=>{
-  e.preventDefault();
+  e.preventDefault(); flushTyper();
   try{ pad.setPointerCapture(e.pointerId); }catch(err){ /* synthetic events have no active pointer */ }
   lastX=e.clientX; lastY=e.clientY; downAt=Date.now(); moved=0;
 });
@@ -152,13 +152,13 @@ pad.addEventListener('pointercancel',()=>{ lastX=lastY=null; });
 
 // wheel (desktop) / two-finger swipe fallback: map to page scroll
 pad.addEventListener('wheel',e=>{
-  e.preventDefault();
+  e.preventDefault(); flushTyper();
   send({type:'wheel',dy:e.deltaY});   // scrolls at the TV cursor position
 },{passive:false});
 
-document.getElementById('lbtn').onclick=()=>send({type:'click',button:'left'});
-document.getElementById('rbtn').onclick=()=>send({type:'click',button:'right'});
-document.getElementById('sbtn').onclick=()=>send({type:'wheel',dy:360});
+document.getElementById('lbtn').onclick=()=>{ flushTyper(); send({type:'click',button:'left'}); };
+document.getElementById('rbtn').onclick=()=>{ flushTyper(); send({type:'click',button:'right'}); };
+document.getElementById('sbtn').onclick=()=>{ flushTyper(); send({type:'wheel',dy:360}); };
 
 // ---- D-pad -----------------------------------------------------------------
 // Arrow keys / OK / Back for menus (Jellyfin is built for them). Arrows, OK
@@ -174,7 +174,7 @@ document.querySelectorAll('#dpad button[data-key]').forEach(b=>{
   const fire=()=>{ send({type:'key',key}); buzz(); };
   const stop=()=>{ clearTimeout(delayT); clearInterval(everyT); delayT=everyT=null; b.classList.remove('on'); };
   b.addEventListener('pointerdown',e=>{
-    e.preventDefault(); stop(); b.classList.add('on'); fire();
+    e.preventDefault(); flushTyper(); stop(); b.classList.add('on'); fire();
     if(repeats) delayT=setTimeout(()=>{ everyT=setInterval(fire,REPEAT_EVERY); },REPEAT_DELAY);
   });
   ['pointerup','pointercancel','pointerleave'].forEach(ev=>b.addEventListener(ev,stop));
@@ -213,6 +213,12 @@ function sendText(s){ for(const ch of s) send(charMsg(ch)); }
 // field is emptied, ready for more; while an IME is composing (Gboard's
 // underlined word, Chinese/Japanese input) nothing is sent until the text is
 // committed. Backspace on the empty field and Enter go to the TV as keys.
+// Every other control (touchpad, D-pad, buttons, ⌨ Keys, ⌫) first sends what
+// is still in the field, composing or not: those controls keep the field
+// focused (preventDefault), so the IME would otherwise hold the word back and
+// send it later, after the TV focus moved (e.g. the username landing in the
+// password field). Setting the value ends the composition; the compositionend
+// that follows finds the field empty and sends nothing twice.
 // The placeholder echoes what was sent since the last Enter (as dots while
 // 🔒 hides typing).
 const typebar=document.getElementById('typebar'), typer=document.getElementById('typer'),
@@ -226,11 +232,13 @@ function showEcho(){
 function flushTyper(){
   const v=typer.value;
   if(!v) return;
+  composing=false;
   typer.value='';
   sendText(v);
   echo+=v; showEcho();
 }
 function typerBackspace(){
+  flushTyper();    // a word still composing goes out first, then is edited
   send({type:'key',key:'Backspace'});
   echo=[...echo].slice(0,-1).join(''); showEcho();
 }
@@ -290,7 +298,7 @@ function addKey(row, label, flex, onTap){
   b.className='key'+(flex?' '+flex:'');
   b.textContent=label;
   b.addEventListener('pointerdown',e=>{ e.preventDefault(); b.classList.add('active'); });
-  b.addEventListener('pointerup',e=>{ e.preventDefault(); b.classList.remove('active'); onTap(); });
+  b.addEventListener('pointerup',e=>{ e.preventDefault(); b.classList.remove('active'); flushTyper(); onTap(); });
   b.addEventListener('pointercancel',()=>b.classList.remove('active'));
   row.appendChild(b);
 }

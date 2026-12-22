@@ -391,9 +391,11 @@ http://<pi-address>:8080/remote
   keyboard makes works, as do paste and accepted suggestions; each one is
   sent as soon as it is typed and the field empties again. A word the
   keyboard is still composing (underlined on Android, or Chinese/Japanese
-  input) is sent when it is committed. The phone's Backspace on the empty
-  field and its Enter / Go key act on the TV, and so do the **⌫** and **⏎**
-  buttons next to the field. The field's grey text shows what was sent
+  input) is sent when it is committed, or as soon as you use any other
+  control (touchpad, D-pad, the buttons, ⌨ Keys, **⌫**), so a username is
+  typed before the D-pad moves on to the password field. The phone's
+  Backspace on the empty field and its Enter / Go key act on the TV, and so
+  do the **⌫** and **⏎** buttons next to the field. The field's grey text shows what was sent
   since the last Enter. **🔒** turns it into a password field (dots, no
   suggestions, and the phone may offer saved passwords). Not yet checked on
   a real phone: so far this has only run in desktop Chrome, not on Android
