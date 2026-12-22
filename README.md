@@ -303,9 +303,10 @@ Current behaviour, stated plainly, and what would change it:
   passphrase.
 - **Partly verified on real hardware.** On a Pi 4 with Raspberry Pi OS Lite
   (64-bit, trixie): `install.sh` from a checkout, the bare-X kiosk, WiFi →
-  Tailscale → Jellyfin end to end, the phone remote, and the TV remote's
-  arrows over HDMI-CEC on one TV ([`hw/cec.md`](hw/cec.md)). Not yet run on a
-  real Pi: the other CEC keys and other TVs, HDMI audio, the flashable image
-  and its first boot, the piped install, the setup hotspot and phone
-  pairing, and real captive portals. The dev VM does not exercise
-  `install.sh` or the production units.
+  Tailscale → Jellyfin end to end, the phone remote, the TV remote's arrows
+  over HDMI-CEC on one TV ([`hw/cec.md`](hw/cec.md)), the setup hotspot with
+  phone pairing (one Android phone), and sound over HDMI with PipeWire (set up
+  by hand on that box; a fresh install of it is not yet checked). Not yet run
+  on a real Pi: the other CEC keys and other TVs, the flashable image and its
+  first boot, the piped install, and real captive portals. The dev VM does not
+  exercise `install.sh` or the production units.
