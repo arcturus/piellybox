@@ -189,7 +189,7 @@ its own `PiellyBox-Setup` hotspot (WPA2 with a password of its own, shown on the
 and shows two QR codes on the TV: one to join the hotspot, one for the setup page; the
 phone types the target network's password on its real keyboard (no assumptions about
 the phone's own network). With no network and nothing pressed for 60 s, the box
-starts this by itself. (The screenshot below shows the earlier one-QR layout.)
+starts this by itself. (Captured from the dev app, with a throwaway passphrase.)
 ![pairing](docs/screenshots/pairing.png)
 
 **Captive portal** — the WiFi is up but the network wants its sign-in page
