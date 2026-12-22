@@ -383,6 +383,14 @@ Jellyfin is on the TV:
   still on it: that screen already says what is wrong, and the box goes on
   to Jellyfin by itself once the connection is back.
 
+![the PiellyBox menu over Jellyfin, Back to Jellyfin selected](screenshots/menu.png)
+
+<img src="screenshots/remote-menu.png" alt="phone remote with the PiellyBox menu button" width="300">
+
+*Dev-environment captures (`bash dev/dev.sh return-shots`: fake WiFi and
+Tailscale, a stand-in for Jellyfin, Home sent through the fake cec-client),
+not a real TV.*
+
 Back to Jellyfin: **Back** or **Home** on the TV remote, OK on **Back to
 Jellyfin**, or **▶ Back to Jellyfin on the TV** on the phone. Jellyfin
 should open still logged in (the kiosk keeps its browser profile); not
@@ -419,6 +427,11 @@ When the connection is back, the box goes back to Jellyfin by itself.
 `sudo piellybox-config set auto_return 0` turns this off (Jellyfin then stays
 on screen, showing its own errors); a hotel sign-in page that comes back
 still switches at once. Not verified on a Pi yet.
+
+![the status screen the TV returns to when Jellyfin stops answering](screenshots/auto-return.png)
+
+*Dev-environment capture: the Jellyfin stand-in stopped answering `/health`;
+15 s later the box left it for this screen by itself.*
 
 **Status screen** — shown while WiFi is up and the home link is coming up,
 and as the PiellyBox menu (with *Back to Jellyfin* first) when you return
