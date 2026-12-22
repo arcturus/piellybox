@@ -101,7 +101,10 @@
   .pairing .val{font-size:3vh;font-weight:600;margin-top:.4vh;max-width:38vw;overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap}
   /* the passphrase: big, monospaced, no look-alike characters in a generated one */
-  .pairing .pass{font-family:"DejaVu Sans Mono",monospace;font-size:5.2vh;font-weight:700;
+  /* sized by width too: on a 4:3 screen 5.2vh made a generated 14-character
+     passphrase wrap inside its 38vw column; 2.7vw keeps it on one line on
+     any aspect ratio (a long hand-set one may still wrap) */
+  .pairing .pass{font-family:"DejaVu Sans Mono",monospace;font-size:min(5.2vh,2.7vw);font-weight:700;
     letter-spacing:.12em;color:var(--txt);margin-top:.4vh;word-break:break-all}
   .pairing .url{font-family:"DejaVu Sans Mono",monospace;font-size:2.8vh;margin-top:.4vh}
 
