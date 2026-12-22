@@ -95,30 +95,106 @@ def test_ap_mode_state_tracking():
 # ---------------------------------------------------------------------------
 # CEC key parsing
 # ---------------------------------------------------------------------------
-def test_cec_parse_line():
+def test_cec_parse_traffic_frames_from_a_real_tv():
+    # verbatim from `cec-client -t p -d 8` on a Pi 4 + a real TV: the TV (0)
+    # sends User Control Pressed (0x44) / Released (0x45) to us (4)
     p = CECBackend.parse_line
-    assert p("[<0.0>] Key pressed: 0x46 (up)").key == "up"
-    assert p("noise 0x47 here").key == "down"
-    assert p("[<1.2>] CEC key released: 0x4B").pressed is False
-    assert p("unrelated line") is None
-    # a code not in the map -> ignored
-    assert p("0x99 something") is None
+    assert p("TRAFFIC: [           27457]\t>> 04:44:01") == KeyEvent("up", True)
+    assert p("TRAFFIC: [           27732]\t>> 04:45") == KeyEvent("", False)
+    assert p("TRAFFIC: [           29374]\t>> 04:44:03").key == "left"
+    assert p("TRAFFIC: [           30040]\t>> 04:44:04").key == "right"
+    assert p("TRAFFIC: [           30531]\t>> 04:44:02").key == "down"
+    assert p("TRAFFIC: [           31219]\t>> 04:44:00").key == "select"
 
-def test_cec_parse_real_cec_client_lines():
-    # what libcec's cec-client prints at debug level
+
+def test_cec_parse_ignores_everything_but_received_key_frames():
+    p = CECBackend.parse_line
+    # our own transmissions (<<), other opcodes, and noise
+    assert p("TRAFFIC: [             827]\t<< 4f:84:20:00:04") is None
+    assert p("TRAFFIC: [            2090]\t>> 04:9f") is None          # get CEC version
+    assert p("TRAFFIC: [            3156]\t>> 0f:80:00:00:20:00") is None  # routing change
+    assert p("TRAFFIC: [            1695]\t>> 04:46") is None          # give OSD name
+    assert p("TRAFFIC: [            9332]\t<< 40:44:01") is None       # we never press
+    assert p("waiting for input") is None
+    # a pressed frame with a code we don't map (colour key F1/blue)
+    assert p("TRAFFIC: [ 1]\t>> 04:44:71") is None
+
+
+def test_cec_ui_command_map():
+    p = lambda code: CECBackend.parse_line(f"TRAFFIC: [ 1]\t>> 04:44:{code:02x}")
+    for code, name in [(0x00, "select"), (0x01, "up"), (0x02, "down"),
+                       (0x03, "left"), (0x04, "right"), (0x09, "home"),
+                       (0x0D, "back"), (0x91, "back"), (0x44, "play"),
+                       (0x46, "pause"), (0x45, "stop"), (0x25, "5")]:
+        assert p(code) == KeyEvent(name, True), hex(code)
+
+
+def test_cec_parse_named_debug_lines_still_work():
+    # libcec's DEBUG-level text (log level 16), accepted too
     p = CECBackend.parse_line
     assert p("DEBUG:   [   12345]\tkey pressed: up (1)") == KeyEvent("up", True)
     assert p("DEBUG:   [   12470]\tkey released: up (1)") == KeyEvent("up", False)
-    assert p("DEBUG:   [   13000]\tkey pressed: select (0)").key == "select"
     assert p("DEBUG:   [   13000]\tkey pressed: exit (d)").key == "back"
     assert p("DEBUG:   [   13000]\tkey pressed: root menu (9)").key == "home"
     assert p("DEBUG:   [   13000]\tkey pressed: F1 (blue) (71)") is None
+
+
+def test_fake_cec_emits_what_the_parser_reads():
+    import subprocess, sys as _sys
+    root = Path(__file__).resolve().parents[1]
+    out = subprocess.run([_sys.executable, str(root / "dev" / "fake-cec.py"),
+                          "up", "select", "back", "home"],
+                         capture_output=True, text=True, check=True).stdout
+    evs = [CECBackend.parse_line(l) for l in out.splitlines()]
+    assert [e.key for e in evs if e and e.pressed] == ["up", "select", "back", "home"]
+
+
+def test_cec_client_is_started_as_a_playback_device(monkeypatch):
+    import input_bridge
+    seen = {}
+
+    import io
+    b = CECBackend()
+
+    class P:
+        def __init__(self, cmd, **kw):
+            seen["cmd"] = cmd
+            seen["stdin"] = kw.get("stdin")
+            self.stdin = io.StringIO()
+            seen["proc"] = self
+            self.stdout = iter(())
+            b._stopping.set()   # one spawn, then stop instead of respawning
+
+    monkeypatch.setattr(input_bridge.shutil, "which", lambda c: "/usr/bin/cec-client")
+    monkeypatch.setattr(input_bridge.subprocess, "Popen", P)
+    b._pump(lambda ev: None)
+    assert seen["cmd"] == ["cec-client", "-t", "p", "-o", "PiellyBox", "-d", "8"]
+    # stdin stays a pipe, and the first command claims the active source:
+    # TVs only forward remote keys to the active source (seen on a real TV)
+    assert seen["stdin"] == input_bridge.subprocess.PIPE
+    assert seen["proc"].stdin.getvalue() == "as\n"
+
+
+def test_cec_send_is_safe_when_cec_client_is_gone():
+    b = CECBackend()
+    assert b.send("as") is False          # never started
+
+    class Dead:
+        class stdin:
+            @staticmethod
+            def write(_):
+                raise BrokenPipeError
+            @staticmethod
+            def flush():
+                pass
+    b._proc = Dead()
+    assert b.send("as") is False
 
 def test_cec_backend_pumps_on_a_thread_and_stops():
     import sys as _sys, time as _t
     got = []
     b = CECBackend(cec_cmd=[_sys.executable, "-c",
-                            "print('key pressed: down (2)', flush=True)"])
+                            "print('TRAFFIC: [ 1]\\t>> 04:44:02', flush=True)"])
     b.start(got.append)
     for _ in range(100):
         if got:
@@ -126,13 +202,6 @@ def test_cec_backend_pumps_on_a_thread_and_stops():
         _t.sleep(0.05)
     b.stop()
     assert got and got[0] == KeyEvent("down", True)
-
-def test_cec_map_covers_dpad_and_select():
-    for code, name in [(0x46,"up"),(0x47,"down"),(0x48,"right"),
-                       (0x49,"left"),(0x4B,"select"),(0x4A,"back")]:
-        ev = CECBackend.parse_line(f"key 0x{code:02X}")
-        assert ev is not None and ev.key == name
-
 
 # ---------------------------------------------------------------------------
 # web-remote message parsing (the future project's seam)

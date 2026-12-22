@@ -2,7 +2,7 @@
 """fake-cec-live — long-running cec-client stand-in for the dev VM.
 
 Reads one key name per line (up/down/left/right/select/back/home/enter) from a
-named FIFO and prints exactly what `cec-client --log-level=keys` would print,
+named FIFO and prints the CEC frames `cec-client -t p -d 8` would log,
 so CECBackend's real parser + pump handle it end-to-end:
 
     mkfifo /tmp/jb-cec-in
@@ -17,8 +17,9 @@ import sys
 import time
 
 CODE = {
-    "up": "46", "down": "47", "right": "48", "left": "49",
-    "select": "4B", "enter": "8C", "back": "4A", "home": "4C", "info": "4D",
+    "select": "00", "up": "01", "down": "02", "left": "03", "right": "04",
+    "home": "09", "back": "0d", "enter": "2b", "info": "35",
+    "play": "44", "stop": "45", "pause": "46",
 }
 
 
@@ -26,7 +27,10 @@ def emit(name: str) -> None:
     code = CODE.get(name.strip().lower())
     if not code:
         return
-    print(f"[<{time.time():.1f}] CEC key pressed: 0x{code}", flush=True)
+    # what `cec-client -t p -d 8` logs for a TV remote press (TV = 0, us = 4)
+    ms = int(time.monotonic() * 1000)
+    print(f"TRAFFIC: [{ms:>8}]\t>> 04:44:{code}", flush=True)
+    print(f"TRAFFIC: [{ms + 150:>8}]\t>> 04:45", flush=True)
 
 
 def main() -> None:

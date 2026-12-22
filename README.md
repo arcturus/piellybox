@@ -6,7 +6,7 @@ known network (or lets you pick one with the TV remote), connects to your home
 over Tailscale, and launches Jellyfin fullscreen.
 
 No keyboard, no mouse required. The TV's own remote drives the PiellyBox
-screens over HDMI-CEC (the key mapping is not yet verified on a real TV — see
+screens and Jellyfin over HDMI-CEC (arrows checked on one real TV so far — see
 [`hw/cec.md`](hw/cec.md)); your phone is a second mouse/keyboard.
 
 ## Three ways to use this repo
@@ -300,10 +300,11 @@ Current behaviour, stated plainly, and what would change it:
   `piellyboxsetup` unless you change `setup_ap.passphrase` in `config.yaml`
   (`sudo piellybox-config set ap_passphrase …`). *Future:* a per-device
   passphrase.
-- **Barely verified on real hardware.** On a Pi 4 with Raspberry Pi OS Lite
-  (64-bit, trixie), `install.sh` from a checkout completes, and the control
-  app and the bare-X kiosk start and show the PiellyBox screens on the TV.
-  Not yet run on a real Pi: the CEC key mapping ([`hw/cec.md`](hw/cec.md)),
-  the flashable image and its first boot, the piped install, the setup
-  hotspot, Tailscale/Jellyfin end to end, and playback. The dev VM does not
-  exercise `install.sh` or the production units.
+- **Partly verified on real hardware.** On a Pi 4 with Raspberry Pi OS Lite
+  (64-bit, trixie): `install.sh` from a checkout, the bare-X kiosk, WiFi →
+  Tailscale → Jellyfin end to end, the phone remote, and the TV remote's
+  arrows over HDMI-CEC on one TV ([`hw/cec.md`](hw/cec.md)). Not yet run on a
+  real Pi: the other CEC keys and other TVs, HDMI audio, the flashable image
+  and its first boot, the piped install, the setup hotspot and phone
+  pairing, and real captive portals. The dev VM does not exercise
+  `install.sh` or the production units.
