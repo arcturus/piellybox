@@ -42,11 +42,22 @@ linked issues.
   wrappers, which refuse any operation, option or extra argument the app does
   not use (no `tailscale up --ssh`, no other tailnet settings, no
   `passwd-file` of the caller's choosing). It also turns off sudo's logging of
-  the `piellybox` user's allowed commands. Still true: anything running as
-  `piellybox` — which includes the kiosk's Chromium — can use those same
-  operations (join a WiFi network, delete a WiFi profile, take Tailscale down
-  or up, and log a box that is not logged in into a tailnet with a key of its
-  choosing); the kiosk does not run as its own user yet. Boxes
+  the `piellybox` user's allowed commands. **The `piellybox` user can still
+  become root.** The sudo rules are narrow, but `install.sh` makes
+  `/opt/piellybox` (the venv, `src/` and `scripts/`) owned by `piellybox`, and
+  root runs code from that tree: `piellybox-hostapd.service` runs
+  `/opt/piellybox/src/control_app/apconf.py` with the venv's Python as root
+  before starting hostapd (and the sudo rules let `piellybox` start that
+  unit), `piellybox-watchdog.service` runs `/opt/piellybox/scripts/watchdog.sh`
+  as root, and `/usr/local/bin/piellybox-config`, which admins run with
+  `sudo`, is a link to `/opt/piellybox/scripts/piellybox-config`. Anything
+  running as `piellybox` — which includes the kiosk's Chromium, since the
+  kiosk does not run as its own user yet — can edit one of those files and
+  have root run it. Until the code and venv that root runs are root-owned,
+  treat `piellybox` as equivalent to root. Short of that, the wrappers also
+  let it join a WiFi network, delete a WiFi profile, take Tailscale down or
+  up, and log a box that is not logged in into a tailnet with a key of its
+  choosing. Boxes
   installed before this change keep the old sudoers file and passwords
   already logged until `install.sh` is run again and the old logs rotate out.
   Not yet verified on a real Pi.

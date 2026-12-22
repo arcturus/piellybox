@@ -362,6 +362,19 @@ has not been checked on a Pi yet: that NetworkManager stores a password
 given through `passwd-file` with the profile (system-owned secret, so a saved
 network still joins after a reboot), and the whole flow on real hardware.
 
+**The narrow sudo rules do not stop `piellybox` from becoming root.**
+`install.sh` runs `chown -R piellybox:piellybox /opt/piellybox`, so the venv,
+`src/` and `scripts/` belong to `piellybox`, and root runs code from there:
+the `ExecStartPre` of `piellybox-hostapd.service` (`apconf.py up` with the
+venv's Python; `piellybox` may `sudo -n systemctl start` that unit),
+`piellybox-watchdog.service` (`scripts/watchdog.sh`, `User=root`), and
+`piellybox-config` (`/usr/local/bin/piellybox-config` links into
+`scripts/`; admins run it with `sudo`). Any process running as `piellybox`,
+the kiosk's Chromium included, can edit those files and have root run them.
+Until the code and venv that root runs are root-owned (for example
+`/opt/piellybox/{src,scripts,venv}` as `root:root` 755, with `piellybox`
+writing only to its own state directory), treat `piellybox` as root-equivalent.
+
 State snapshots (`/ws`, `/api/state`) carry, besides the machine state:
 `portal_open`, `home_node` (the name looked for, for the status screen's
 home-node row), `config_errors` (see below) and `wifi_busy` — true while the
