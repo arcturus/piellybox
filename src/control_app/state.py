@@ -54,6 +54,9 @@ class Observation:
     # full | portal | limited | none (connectivity.py). "full" also when the
     # probe is off or was skipped because the home link is already up.
     connectivity: str = "full"
+    # TailscaleManager.login_state(): "" | key_expired | needs_login |
+    # needs_approval — why the node is off the tailnet, if it's a login problem
+    ts_login: str = ""
 
 
 @dataclass
@@ -70,6 +73,7 @@ class MachineState:
     ts_ip: str | None = None  # assigned tailnet IP -> top banner (fallback URL)
     jellyfin_url: str = ""
     connectivity: str = "full"
+    ts_login: str = ""
 
 
 def transition(
@@ -136,7 +140,9 @@ def transition(
             # also how an expired portal session surfaces: READY -> link lost
             # -> here -> PORTAL, instead of the generic error after 60 s
             return _go(State.PORTAL, ssid=obs.active_ssid or cur.ssid, obs=obs)
-        if time.time() - cur.updated > stuck_timeout:
+        if (time.time() - cur.updated > stuck_timeout
+                or (obs.ts_login == "key_expired" and not obs.ts_up)):
+            # an expired node key won't fix itself: say so now, not in 60 s
             return _go(
                 State.ERROR, ssid=cur.ssid,
                 error_step=_ts_error_step(obs), obs=obs,
@@ -182,13 +188,20 @@ def _online(obs: Observation) -> MachineState:
     return _go(State.TS_CONNECTING, ssid=obs.active_ssid, obs=obs)
 
 
-_TS_ERROR_STEPS = ("tailscale not up", "home node offline", "jellyfin unreachable")
+# error_step for each TailscaleManager.login_state()
+_TS_LOGIN_STEPS = {
+    "key_expired": "tailscale key expired",
+    "needs_login": "tailscale not logged in",
+    "needs_approval": "tailscale device not approved",
+}
+_TS_ERROR_STEPS = ("tailscale not up", "home node offline", "jellyfin unreachable",
+                   *_TS_LOGIN_STEPS.values())
 
 
 def _ts_error_step(obs: Observation) -> str:
     """Name the failing step for the diagnostics screen."""
     if not obs.ts_up:
-        return "tailscale not up"
+        return _TS_LOGIN_STEPS.get(obs.ts_login, "tailscale not up")
     if not obs.home_online:
         return "home node offline"
     return "jellyfin unreachable"
@@ -212,6 +225,7 @@ def _go(
         ts_ip=obs.ts_ip if obs else None,
         jellyfin_url=obs.jellyfin_url if obs else "",
         connectivity=obs.connectivity if obs else "full",
+        ts_login=obs.ts_login if obs else "",
     )
 
 
@@ -229,6 +243,7 @@ def _stamp(cur: MachineState, obs: Observation) -> MachineState:
         ts_ip=obs.ts_ip,
         jellyfin_url=obs.jellyfin_url,
         connectivity=obs.connectivity,
+        ts_login=obs.ts_login,
     )
 
 

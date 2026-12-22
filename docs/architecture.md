@@ -106,10 +106,25 @@ portal also leaves to: wifi_needed (WiFi dropped) · ready (home link fully up a
 ```
 
 Transitions are driven by a background poller (every 3s):
-- WiFi up? read from `nmcli -t -f ACTIVE,SSID device wifi`. While connected
-  the poller reuses the last scan instead of scanning again.
+- WiFi up? read from `nmcli -t -f ACTIVE,SSID device wifi list --rescan no`
+  (NetworkManager's cached list: the default `--rescan auto` rescans whenever
+  the list is older than 30 s, taking the radio off-channel during playback).
+  While connected the poller also reuses the last scan instead of scanning
+  again, and does not look up saved profiles.
+- Known networks in range (only while not connected): networks in
+  `known_networks`, plus networks NetworkManager has a saved WiFi profile for
+  — matched by the profile's SSID, not its name (Raspberry Pi Imager calls its
+  profile `preconfigured`). The boot splash waits up to 60 s for one of these
+  instead of showing the picker. Profiles are read with unprivileged
+  `nmcli -t -f NAME,TYPE connection show` and
+  `nmcli -g 802-11-wireless.ssid connection show id <name>`, cached 10 s.
 - Tailscale online? `tailscale status --json` → `Self.Online`, then the home
-  node is matched against each online peer's HostName / DNSName.
+  node is matched against each online peer's HostName / DNSName. When it is
+  not up, the same output says whether it is a login problem
+  (`TailscaleManager.login_state`): `key_expired` (`Self.Expired`, a
+  `Self.KeyExpiry` in the past, or a Health message about an expired key),
+  `needs_login` (`BackendState` `NeedsLogin`), `needs_approval`
+  (`NeedsMachineAuth`). It travels as `ts_login`.
 - Jellyfin reachable? HTTP GET of `<jellyfin_url>/health` (only checked once
   the home node is online). With `jellyfin_address` set (`jellyfin.py`), the
   request connects to that IP instead of resolving the URL's host; Host header
@@ -120,6 +135,11 @@ Transitions are driven by a background poller (every 3s):
 
 Stuck timeout is 60 s: `wifi_connecting` / `ts_connecting` go to `error`, and
 the splash falls through to the picker if a known network never connects.
+One exception: an expired Tailscale node key (`ts_login` = `key_expired`)
+sends `ts_connecting` to `error` at once — it does not fix itself. The error
+step names the cause: `tailscale key expired`, `tailscale not logged in`,
+`tailscale device not approved`, otherwise `tailscale not up` /
+`home node offline` / `jellyfin unreachable`.
 `error` stays until the failing step recovers or the user retries. `portal`
 has **no** stuck timeout — the user is working through a web form.
 
@@ -257,10 +277,30 @@ class InputBackend(Protocol):
 
 ## Connectivity backends
 
-- **WifiManager:** two modes. *Managed* (client): first try the saved
-  NetworkManager profile (`nmcli connection up id <ssid>`); only if that fails
-  is the profile deleted and recreated with `nmcli device wifi connect`. Paired
+- **WifiManager:** two modes. *Managed* (client): first try a saved
+  NetworkManager profile for the SSID (`nmcli connection up id <name>`; the
+  profile is found by its SSID, so one made in Raspberry Pi Imager is used,
+  otherwise the profile named after the SSID). Only if that fails, and there
+  are credentials to replace it with (a password, or an open network), is
+  PiellyBox's own profile (named after the SSID) deleted and recreated with
+  `nmcli device wifi connect`. Other profiles for that SSID (Imager's
+  `preconfigured`, `piellybox-preseed`) are deleted only after that connect has
+  succeeded, and never the one that is up; if it fails they stay, so the
+  watchdog still has a profile to rejoin. A profile PiellyBox has no password
+  for is never deleted. With *remember* off the other profiles are kept. Paired
   networks are stored as SSID+password in config with a last-used date.
+  Pairing with *remember* off stores nothing: the password is used for that
+  one connect, and the profile is created in NetworkManager's memory only
+  (`nmcli connection add save no type wifi con-name <ssid> ssid <ssid>
+  wifi-sec.key-mgmt wpa-psk|sae wifi-sec.psk …`, SAE for WPA3-only networks),
+  so no file is written and nothing rejoins it after a reboot (until then, the
+  watchdog can still rejoin it like any profile). If it fails, the in-memory
+  profile is deleted too.
+  Picking a network in the TV picker joins it directly when it is in
+  `known_networks`, when it has a saved profile, or when it is open; the
+  picker (and the pairing page) mark the first two *known*. A profile-only
+  network whose profile then fails to connect goes to phone pairing the next
+  time it is picked.
   *AP mode*: start the `piellybox-hostapd` + `piellybox-dnsmasq` units for
   pairing. The hostapd unit's `ExecStartPre` runs `apconf.py up`, which renders
   `hostapd.conf` and `dnsmasq.conf` from `config.yaml` into `/run/piellybox`,
@@ -276,16 +316,27 @@ class InputBackend(Protocol):
 - **TailscaleManager:** first run `tailscale up --auth-key=… --hostname=piellybox
   --accept-routes=false`, fired automatically once WiFi is up, Tailscale is
   down and `tailscale.auth_key` is set — but not while the probe reports a
-  captive portal (the key is then cleared from the file);
-  state persists in `/var/lib/tailscale`, so reboots just reconnect. Uses
-  MagicDNS → home reachable by name.
+  captive portal (the key is then cleared from the file). A key is tried once
+  per attempt; a user *Retry* (or picking a network) allows one more try with
+  the same key, e.g. when the first was made before DHCP had finished.
+  State persists in `/var/lib/tailscale`, so reboots just reconnect — until the
+  node key expires (180 days by default, unless key expiry is turned off for
+  the device in the admin console); the TV then says the key expired (see
+  above), and a new auth key is needed. Uses MagicDNS → home reachable by name.
 
 The control app runs as the unprivileged `piellybox` user. The commands that
 change network state go through `sudo -n`, and `/etc/sudoers.d/piellybox`
 (written by `install.sh`) allows only those: `systemctl start|stop` of the two
 hotspot units, `nmcli radio wifi on`, `nmcli connection up id …`,
-`nmcli connection delete id …`, `nmcli device wifi connect …`,
-`tailscale up …` and `tailscale down`.
+`nmcli connection delete id …`, `nmcli connection add save no …` (in-memory
+profiles only), `nmcli device wifi connect …`, `tailscale up …` and
+`tailscale down`.
+
+State snapshots (`/ws`, `/api/state`) carry, besides the machine state:
+`portal_open`, `home_node` (the name looked for, for the status screen's
+home-node row), `config_errors` (see below) and `wifi_busy` — true while the
+app is changing networks (a connect running, the TV in `wifi_connecting`, or
+the setup hotspot up), read by the watchdog.
 
 ## Configuration: single source of truth
 
@@ -300,7 +351,7 @@ drift apart.
 device_name: piellybox
 jellyfin_url: http://jellyfin.home.ts.net:8096
 jellyfin_address: ""      # optional IP for jellyfin_url's host instead of DNS
-wifi_country: US
+wifi_country: ""          # "" = keep the system's (install.sh records it here)
 portal_probe_url: http://connectivitycheck.gstatic.com/generate_204   # "" = off
 tailscale:
   auth_key: ""            # one-time; cleared after first use
@@ -320,7 +371,7 @@ known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 | `device_name` | control app: stored and exposed via `/api/config` only |
 | `jellyfin_url` | control app: `/health` check, the banner, and the URL the SPA navigates to when `ready` |
 | `jellyfin_address` | control app: where the `/health` check connects for the URL's host; `kiosk-session.sh` (Chromium `--host-resolver-rules`, read at kiosk start). Empty = DNS. For names only a home-LAN DNS server can resolve (the box does not accept subnet routes). Cleared when *Edit server* changes the URL's host |
-| `wifi_country` | `apconf.py` (`country_code` in the generated hostapd config); `install.sh` and `piellybox-config set wifi_country` (set the system WiFi regulatory domain) |
+| `wifi_country` | `apconf.py` (`country_code` in the generated hostapd config, none when empty); `install.sh` and `piellybox-config set wifi_country` (set the system WiFi regulatory domain — only when the file names a country; when it is empty or absent `install.sh` keeps the system's, e.g. from Raspberry Pi Imager, and writes it here) |
 | `portal_probe_url` | control app: captive-portal probe (`connectivity.py`) and the URL the kiosk opens to reach the sign-in page; plain `http://` only, empty = detection off |
 | `tailscale.auth_key` | control app → `tailscale up --auth-key=…`, then cleared from the file |
 | `tailscale.hostname` | control app → `tailscale up --hostname=…` |
@@ -333,7 +384,8 @@ known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 | `known_networks` | control app: auto-connect to known networks in range; written when a network is paired |
 
 Who writes it: `install.sh` (creates it from the example, or from
-`PIELLYBOX_CONFIG`, only if it does not exist), `scripts/piellybox-config`
+`PIELLYBOX_CONFIG`, only if it does not exist; records the system's WiFi
+country when the file names none), `scripts/piellybox-config`
 (`show` / `set` for `jellyfin_url`, `jellyfin_address`, `home_node`,
 `ts_auth_key`, `wifi_country`, `ap_ssid`, `ap_passphrase`, `portal_probe_url`;
 atomic write, then restarts the control app, and the kiosk when
@@ -348,13 +400,48 @@ validation and fails on an unusable `setup_ap` / `wifi_country`). The setup
 hotspot passphrase is a fixed default unless changed here (README → "Future
 work / not implemented").
 
+How it is read (`Config.load`, also used by `apconf.py`):
+
+- YAML with only `true`/`false` as booleans, so `wifi_country: NO` (Norway)
+  stays `"NO"` (plain YAML 1.1 reads it as `false`); `piellybox-config` reads
+  the file the same way. Writers quote such words.
+- Each setting is checked on its own (type, and the same rules as
+  `apconf.py` / `piellybox-config`: URL schemes, IP addresses, 2-letter
+  country, hotspot SSID/passphrase/channel 1–13, …). A missing setting takes
+  its default silently; one that is present but unusable takes its default,
+  is logged, and is listed in `config_errors`. For the two secrets
+  (`tailscale.auth_key`, `setup_ap.passphrase`) the message names the setting
+  only, never the value or the fallback: `config_errors` is served by
+  `/api/state` and `/api/config` without authentication. A section that is not a mapping
+  (`tailscale: x`) counts as unusable for all its settings. Under
+  `known_networks`, a bare string (`Home: pw`) is used as the password and
+  reported; anything else unusable is skipped and reported.
+- The TV shows a "Settings problem" bar at the bottom of every PiellyBox
+  screen while `config_errors` is not empty (with the first problem), and
+  *Diagnostics* lists them all. It is not visible once Jellyfin is on screen.
+- A file that is not YAML at all is moved to `config.yaml.corrupt` and the app
+  runs on defaults, with a notice too.
+- Saving (`Config.save`) writes the settings into the mapping it read, so keys
+  this version does not know survive; a setting that was unusable is left as
+  the user wrote it unless the app itself changed it (the notice stays until
+  it is fixed). Comments are not kept.
+
 ## Failure handling / watchdog
 
 `piellybox-watchdog.service` (`scripts/watchdog.sh`, every 10 s): if
-`tailscaled` is not running, restart it; if WiFi is down (and the setup hotspot
-is not up), bring up the strongest saved NetworkManager WiFi profile in range.
+`tailscaled` is not running, restart it; if WiFi is down, bring up the saved
+NetworkManager WiFi profile of the strongest network in range (profiles are
+matched by their SSID, not their name). It leaves the radio alone while the
+setup hotspot is up, and while the control app is changing networks:
+`GET /api/state` (3 s timeout) answering `"wifi_busy":true`. Without that
+check, the radio being briefly down mid-switch (profile delete → connect)
+let the watchdog bring the *old* network back. If the app does not answer,
+the watchdog reconnects as before. "WiFi down" is read from NetworkManager's
+cached list (`device wifi list --rescan no`), so the check itself never
+triggers a scan; only when WiFi is down does it list networks with a scan.
 It does not surface diagnostics — the error screen comes from the state
-machine's 60 s stuck timeout.
+machine's 60 s stuck timeout. A small race remains: a connect the app starts
+in the moment after the watchdog asked can still meet a watchdog reconnect.
 
 The watchdog does not act on a captive portal, and needed no change for it:
 behind a portal the WiFi link is active, so the reconnect branch is skipped,

@@ -88,16 +88,22 @@ def observe() -> Observation:
     # While connected (i.e. during playback) nothing needs a fresh scan, and
     # scanning takes the single radio off-channel every few seconds.
     aps = wifi.last_scan if (active and wifi.last_scan) else wifi.scan()
+    # Networks PiellyBox paired, and networks NetworkManager has a saved
+    # profile for (e.g. set up in Raspberry Pi Imager): the boot splash waits
+    # for those instead of showing the picker. Not looked up while connected.
+    profiles = {} if active else wifi.saved_profiles()
     known_in_range = [
         a.ssid for a in aps
-        if a.ssid in cfg.known_networks and a.ssid not in _failed
+        if (a.ssid in cfg.known_networks or a.ssid in profiles)
+        and a.ssid not in _failed
     ]
     if os.environ.get("PIELLYBOX_NO_AUTOCONNECT"):
         # demo/manual mode: don't treat any network as auto-connectable, so the
         # state machine falls through to the picker instead of scanning forever.
         known_in_range = []
     ts_up = ts.is_up()
-    st = ts.status_json() if ts_up else {}
+    # read even when down: it says why (expired key, logged out, …)
+    st = ts.status_json()
     home_online = ts.home_online(home_node(), st) if ts_up else False
     jellyfin_ok = _jellyfin_reachable(cfg.jellyfin_url) if (ts_up and home_online) else False
     return Observation(
@@ -111,6 +117,7 @@ def observe() -> Observation:
         ts_ip=ts.self_ip(st) if ts_up else None,
         jellyfin_url=cfg.jellyfin_url,
         connectivity=_connectivity(active, bool(ts_up and home_online and jellyfin_ok)),
+        ts_login="" if ts_up else ts.login_state(st),
     )
 
 
@@ -124,16 +131,29 @@ _failed: set[str] = set()
 # passwords typed on the pairing page with "remember" off: used for the one
 # connect, never written to config.
 _pending_pw: dict[str, str] = {}
+# networks paired with "remember" off: joined without a saved NetworkManager
+# profile (in-memory only), so nothing rejoins them after a reboot
+_unsaved: set[str] = set()
+# networks known only through a saved NetworkManager profile (no password in
+# config.yaml) whose profile failed to connect: picking one again goes to
+# phone pairing, so a new password can be typed
+_profile_failed: set[str] = set()
+# a WifiManager.connect is running right now (the watchdog must not
+# reconnect behind its back; see _wifi_busy)
+_connecting = False
 # tailscale auth key we already tried (don't burn CPU retrying a bad key)
 _ts_key_tried: str | None = None
 
 
 def _new_attempt() -> None:
     """A user asked for a (re)connect: forget what was tried before."""
-    global _attempt, _probe_last
+    global _attempt, _probe_last, _ts_key_tried
     _attempt = None
     _failed.clear()
     _probe_last = (None, 0.0, "full")  # re-probe for a captive portal now
+    # a first join that failed (e.g. tried before DHCP had finished) gets
+    # another go with the same key, instead of needing an app restart
+    _ts_key_tried = None
 
 
 def _password_for(ssid: str) -> str:
@@ -141,6 +161,30 @@ def _password_for(ssid: str) -> str:
         return _pending_pw.pop(ssid)
     net = cfg.known_networks.get(ssid)
     return net.password if net else ""
+
+
+def _wifi_connect(ssid: str) -> bool:
+    """WifiManager.connect with this network's password and "remember" choice."""
+    global _connecting
+    pw = _password_for(ssid)
+    _connecting = True
+    try:
+        if ssid in _unsaved:
+            ok = wifi.connect(ssid, pw, save=False)
+        else:
+            ok = wifi.connect(ssid, pw)
+    finally:
+        _connecting = False
+    if not ok and ssid not in cfg.known_networks and ssid not in _unsaved:
+        _profile_failed.add(ssid)
+    return ok
+
+
+def _wifi_busy() -> bool:
+    """The app is changing networks: a connect is running, the TV waits for
+    the picked network, or the setup hotspot is up. The watchdog reads this
+    from /api/state and leaves the radio alone meanwhile."""
+    return bool(_connecting or sm.cur.state == State.WIFI_CONNECTING or wifi.is_ap_on())
 
 
 def _tailscale_bringup(obs: Observation) -> None:
@@ -169,7 +213,7 @@ def _observe_with_side_effects() -> Observation:
             _attempt = None
         elif _attempt != cur.ssid:
             _attempt = cur.ssid
-            if not wifi.connect(cur.ssid, _password_for(cur.ssid)):
+            if not _wifi_connect(cur.ssid):
                 log.warning("wifi connect to %r failed", cur.ssid)
     elif obs.wifi_connected:
         _attempt = None
@@ -185,7 +229,7 @@ def _observe_with_side_effects() -> Observation:
         ssid = obs.known_in_range[0]
         if _attempt != ssid:
             _attempt = ssid
-            if not wifi.connect(ssid, _password_for(ssid)):
+            if not _wifi_connect(ssid):
                 log.warning("auto-connect to known network %r failed", ssid)
                 _failed.add(ssid)  # next tick tries the next one / the picker
     _tailscale_bringup(obs)
@@ -304,9 +348,14 @@ bridge.set_backend(input_bridge.CECBackend())
 
 
 def _snap(d: dict) -> dict:
-    """State snapshot for clients: machine state + where the kiosk is."""
+    """State snapshot for clients: machine state + where the kiosk is, the
+    home node's name (status screen), settings config.yaml had to ignore (TV
+    notice), and whether a network change is in flight (watchdog)."""
     snap = dict(d)
     snap["portal_open"] = _portal_open
+    snap["home_node"] = home_node()
+    snap["config_errors"] = list(cfg.errors)
+    snap["wifi_busy"] = _wifi_busy()
     return snap
 
 
@@ -475,6 +524,15 @@ async def ws_state(socket: WebSocket) -> None:
         rptr_subs.discard(rptr_q)
 
 
+def _known(ssid: str, profiles: dict | None = None) -> bool:
+    """PiellyBox can join this network without asking for a password."""
+    if ssid in cfg.known_networks:
+        return True
+    if profiles is None:
+        profiles = wifi.saved_profiles()
+    return ssid in profiles and ssid not in _profile_failed
+
+
 async def handle_action(raw: str) -> dict | None:
     """SPA -> control-app actions (TV remote / on-screen).
 
@@ -499,9 +557,12 @@ async def handle_action(raw: str) -> dict | None:
         ssid = str(msg["ssid"])
         seen = next((a for a in wifi.last_scan if a.ssid == ssid), None)
         _new_attempt()
-        # known network: stored password. Open network: nothing to type.
-        # Anything else needs the phone to enter the password -> pairing AP.
-        if ssid in cfg.known_networks or (seen is not None and not seen.secured):
+        # known network: stored password, or a saved NetworkManager profile
+        # (e.g. from Raspberry Pi Imager) that has not failed. Open network:
+        # nothing to type. Anything else needs the phone to enter the
+        # password -> pairing AP.
+        known = await asyncio.to_thread(_known, ssid)
+        if known or (seen is not None and not seen.secured):
             sm.request_connect(ssid)  # poller performs the actual connect
         elif await asyncio.to_thread(wifi.start_ap):
             sm.hold_picker = False
@@ -606,9 +667,14 @@ async def api_pair(p: PairPayload) -> JSONResponse:
     hotspot is down, so the result is reported on the TV, not to the phone."""
     if not p.ssid:
         return JSONResponse({"ok": False, "error": "ssid required"}, status_code=400)
+    _profile_failed.discard(p.ssid)  # new credentials: try them
     if p.remember:
+        _unsaved.discard(p.ssid)
         await asyncio.to_thread(cfg.add_network, p.ssid, p.password)
     else:
+        # used for this one connect: not in config.yaml, and no NetworkManager
+        # profile on disk (see WifiManager.connect(save=False))
+        _unsaved.add(p.ssid)
         _pending_pw[p.ssid] = p.password
     task = asyncio.create_task(_finish_pairing(p.ssid))
     _bg_tasks.add(task)
@@ -649,6 +715,7 @@ async def api_get_config() -> dict:
         "ap_passphrase": cfg.setup_ap_passphrase,
         "pair_url": wifi.qr_payload(),
         "remote_url": _remote_url(),
+        "config_errors": list(cfg.errors),
     }
 
 
@@ -685,15 +752,18 @@ async def api_put_config(p: ConfigPayload) -> dict:
 
 @app.get("/api/scan")
 def api_scan() -> list[dict]:
+    aps = wifi.scan()
+    profiles = wifi.saved_profiles()
     return [
         {
             "ssid": a.ssid,
             "signal": a.signal,
             "bars": a.bars,
             "secured": a.secured,
-            "known": a.ssid in cfg.known_networks,
+            # paired, or NetworkManager has a profile for it: joins directly
+            "known": _known(a.ssid, profiles),
         }
-        for a in wifi.scan()
+        for a in aps
     ]
 
 

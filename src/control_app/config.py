@@ -26,6 +26,154 @@ CONFIG_PATH = CONFIG_DIR / "config.yaml"
 log = logging.getLogger("piellybox.config")
 
 
+def yaml_loader():
+    """A YAML loader where only true/false are booleans (YAML 1.2 style).
+
+    PyYAML follows YAML 1.1, where yes/no/on/off are booleans too: an unquoted
+    `wifi_country: NO` (Norway) would load as False. Nothing in config.yaml is
+    a yes/no switch, so read those words as the strings they were written as.
+    """
+    import re
+
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    Loader.yaml_implicit_resolvers = {
+        first: [(tag, rx) for tag, rx in resolvers if tag != "tag:yaml.org,2002:bool"]
+        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+    Loader.add_implicit_resolver(
+        "tag:yaml.org,2002:bool",
+        re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
+        list("tTfF"),
+    )
+    return Loader
+
+
+def _is_ip(value: str, v4_only: bool = False) -> bool:
+    import ipaddress
+
+    try:
+        (ipaddress.IPv4Address if v4_only else ipaddress.ip_address)(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _no_ctrl(value: str) -> bool:
+    return not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+# Field checks: get the value as a string, return the value to use, or None
+# when it is not acceptable (the field then keeps its default and the problem
+# is reported). The rules match apconf.validate and piellybox-config.
+def _url(v: str):
+    v = v.strip().rstrip("/")
+    ok = v.startswith(("http://", "https://")) and _no_ctrl(v) and " " not in v
+    return v if ok else None
+
+
+def _probe_url(v: str):
+    v = v.strip()
+    ok = (v.startswith("http://") and len(v) > len("http://")
+          and _no_ctrl(v) and " " not in v)
+    return v if ok else None
+
+
+def _ip_or_empty(v: str):
+    v = v.strip()
+    return v if _is_ip(v) else None
+
+
+def _nonempty(v: str):
+    v = v.strip()
+    return v if v and _no_ctrl(v) else None
+
+
+def _any_str(v: str):
+    # strip first: a key written as a YAML block scalar ends with a newline
+    v = v.strip()
+    return v if _no_ctrl(v) else None
+
+
+def _country(v: str):
+    v = v.strip().upper()
+    return v if len(v) == 2 and v.isascii() and v.isalpha() else None
+
+
+def _ap_ssid(v: str):
+    return v if 1 <= len(v.encode()) <= 32 and _no_ctrl(v) else None
+
+
+def _ap_pass(v: str):
+    return v if 8 <= len(v) <= 63 and v.isascii() and _no_ctrl(v) else None
+
+
+def _ap_ip(v: str):
+    v = v.strip()
+    return v if _is_ip(v, v4_only=True) else None
+
+
+def _iface(v: str):
+    v = v.strip()
+    ok = v and len(v) <= 15 and all(c.isalnum() or c in "-_." for c in v)
+    return v if ok else None
+
+
+def _channel(v: str):
+    try:
+        n = int(v.strip())
+    except ValueError:
+        return None
+    return n if 1 <= n <= 13 else None
+
+
+# Every setting: (section or None, yaml key, Config attribute, check)
+_FIELDS = (
+    (None, "device_name", "device_name", _nonempty),
+    (None, "jellyfin_url", "jellyfin_url", _url),
+    (None, "jellyfin_address", "jellyfin_address", _ip_or_empty),
+    (None, "wifi_country", "wifi_country", _country),
+    (None, "portal_probe_url", "portal_probe_url", _probe_url),
+    ("tailscale", "auth_key", "ts_auth_key", _any_str),
+    ("tailscale", "hostname", "ts_hostname", _nonempty),
+    ("tailscale", "home_node", "home_node", _nonempty),
+    ("setup_ap", "ssid", "setup_ap_ssid", _ap_ssid),
+    ("setup_ap", "ip", "setup_ap_ip", _ap_ip),
+    ("setup_ap", "passphrase", "setup_ap_passphrase", _ap_pass),
+    ("setup_ap", "interface", "setup_ap_interface", _iface),
+    ("setup_ap", "channel", "setup_ap_channel", _channel),
+)
+# fields where an explicitly empty value (`key:` or `key: ""`) means something
+# (off / none / keep the system's) instead of "use the default"
+_EMPTY_MEANS_EMPTY = {"jellyfin_address", "wifi_country", "portal_probe_url",
+                      "ts_auth_key", "setup_ap_passphrase"}
+# fields whose value (bad or fallback) must never appear in errors or the log:
+# errors reach the journal, the TV and /api/state + /api/config (no auth)
+_SECRET = {"ts_auth_key", "setup_ap_passphrase"}
+
+
+def _scalar(v) -> str | None:
+    """A YAML scalar as text; None for anything else.
+
+    Numbers are accepted (`channel: 6`, `passphrase: 12345678`); booleans,
+    lists and mappings are not.
+    """
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (int, float)):
+        return str(v)
+    return None
+
+
+def _path(section: str | None, key: str) -> str:
+    return f"{section}.{key}" if section else key
+
+
 @dataclass
 class KnownNetwork:
     ssid: str
@@ -50,11 +198,22 @@ class Config:
     setup_ap_passphrase: str = "piellyboxsetup"  # empty = open hotspot
     setup_ap_interface: str = "wlan0"
     setup_ap_channel: int = 6
-    wifi_country: str = "US"  # regulatory domain (client + hotspot)
+    # WiFi regulatory domain (client + hotspot). Empty = keep the system's (e.g.
+    # the country chosen in Raspberry Pi Imager); install.sh writes it back here.
+    wifi_country: str = ""
     # plain-HTTP URL that answers 204; anything else means a captive portal.
     # Empty = no captive-portal detection.
     portal_probe_url: str = "http://connectivitycheck.gstatic.com/generate_204"
     known_networks: dict[str, KnownNetwork] = field(default_factory=dict)
+    # Not settings (excluded from comparisons):
+    # problems found while loading, one line each (logged, shown on the TV)
+    errors: list[str] = field(default_factory=list, compare=False, repr=False)
+    # the mapping as read: save() writes the settings into a copy of it, so keys
+    # this version does not know (from a newer or older version) survive
+    raw: dict = field(default_factory=dict, compare=False, repr=False)
+    # settings whose value in the file was unusable -> the fallback used. save()
+    # leaves those as the user wrote them unless the app has changed them.
+    bad: dict = field(default_factory=dict, compare=False, repr=False)
 
     @classmethod
     def load(cls) -> "Config":
@@ -63,7 +222,7 @@ class Config:
         if not CONFIG_PATH.exists():
             return cls()
         try:
-            raw = yaml.safe_load(CONFIG_PATH.read_text()) or {}
+            raw = yaml.load(CONFIG_PATH.read_text(), Loader=yaml_loader()) or {}
             if not isinstance(raw, dict):
                 raise ValueError("top level is not a mapping")
         except (yaml.YAMLError, ValueError) as e:
@@ -76,69 +235,98 @@ class Config:
                 os.replace(CONFIG_PATH, bad)
             except OSError:
                 pass
-            return cls()
-        nets = {
-            str(k): KnownNetwork(
-                str(k),
-                str((v or {}).get("password") or ""),
-                str((v or {}).get("last_used") or ""),
-            )
-            for k, v in (raw.get("known_networks") or {}).items()
-        }
-        ts = raw.get("tailscale") or {}
-        ap = raw.get("setup_ap") or {}
-        return cls(
-            device_name=raw.get("device_name", "piellybox"),
-            jellyfin_url=raw.get("jellyfin_url", cls().jellyfin_url),
-            jellyfin_address=str(raw.get("jellyfin_address") or "").strip(),
-            home_node=ts.get("home_node", cls().home_node),
-            ts_auth_key=ts.get("auth_key", ""),
-            ts_hostname=ts.get("hostname", "piellybox"),
-            setup_ap_ssid=ap.get("ssid", "PiellyBox-Setup"),
-            setup_ap_ip=ap.get("ip", "192.168.4.1"),
-            setup_ap_passphrase=str(ap.get("passphrase", cls().setup_ap_passphrase) or ""),
-            setup_ap_interface=str(ap.get("interface") or "wlan0"),
-            setup_ap_channel=int(ap.get("channel") or 6),
-            # key absent -> default; explicitly empty -> leave the regdomain alone
-            wifi_country=str(raw.get("wifi_country", cls().wifi_country) or "").upper(),
-            # key absent -> default; explicitly empty -> detection off
-            portal_probe_url=str(raw.get("portal_probe_url", cls().portal_probe_url) or ""),
-            known_networks=nets,
-        )
+            c = cls()
+            c.errors.append(f"config.yaml could not be read (moved to {bad.name}); "
+                            "running on defaults")
+            return c
+        try:
+            return cls._from_raw(raw)
+        except Exception as e:  # noqa: BLE001 — a setting must never crash-loop the app
+            log.exception("config %s: unexpected problem; using defaults", CONFIG_PATH)
+            c = cls(raw=raw)
+            c.errors.append(f"config.yaml could not be used ({e}); running on defaults")
+            return c
+
+    @classmethod
+    def _from_raw(cls, raw: dict) -> "Config":
+        """Build a Config from the file's mapping, one setting at a time.
+
+        A missing setting takes its default silently; one that is present but
+        unusable takes its default too and is reported in `errors`.
+        """
+        c = cls(raw=raw)
+        errors: list[str] = []
+        sections: dict[str | None, dict] = {None: raw}
+        for name in ("tailscale", "setup_ap"):
+            sec = raw.get(name)
+            if isinstance(sec, dict):
+                sections[name] = sec
+                continue
+            sections[name] = {}
+            if sec is not None:
+                errors.append(f"{name}: not a section of settings; using defaults")
+                for s, key, attr, _ in _FIELDS:
+                    if s == name:
+                        c.bad[_path(s, key)] = getattr(c, attr)
+        for section, key, attr, check in _FIELDS:
+            src = sections[section]
+            if key not in src:
+                continue
+            v = src[key]
+            if v is None or v == "":
+                if attr in _EMPTY_MEANS_EMPTY:
+                    setattr(c, attr, "")
+                continue
+            s = _scalar(v)
+            good = check(s) if s is not None else None
+            if good is None:
+                if attr in _SECRET:
+                    errors.append(f"{_path(section, key)} is not valid (value "
+                                  "hidden); using the default")
+                else:
+                    errors.append(f"{_path(section, key)}: {v!r} is not valid; "
+                                  f"using {getattr(c, attr)!r}")
+                c.bad[_path(section, key)] = getattr(c, attr)
+                continue
+            setattr(c, attr, good)
+        c.known_networks = _load_networks(raw.get("known_networks"), errors, c)
+        for e in errors:
+            log.error("config %s: %s", CONFIG_PATH, e)
+        c.errors = errors
+        return c
 
     def save(self) -> None:
+        import copy
+
         import yaml
 
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "device_name": self.device_name,
-            "jellyfin_url": self.jellyfin_url,
-            "jellyfin_address": self.jellyfin_address,
-            "wifi_country": self.wifi_country,
-            "portal_probe_url": self.portal_probe_url,
-            "tailscale": {
-                "auth_key": self.ts_auth_key,
-                "hostname": self.ts_hostname,
-                "home_node": self.home_node,
-            },
-            "setup_ap": {
-                "ssid": self.setup_ap_ssid,
-                "ip": self.setup_ap_ip,
-                "passphrase": self.setup_ap_passphrase,
-                "interface": self.setup_ap_interface,
-                "channel": self.setup_ap_channel,
-            },
-            "known_networks": {
-                k: {"password": v.password, "last_used": v.last_used}
-                for k, v in self.known_networks.items()
-            },
+        payload = copy.deepcopy(self.raw) if isinstance(self.raw, dict) else {}
+        for section, key, attr, _ in _FIELDS:
+            value = getattr(self, attr)
+            path = _path(section, key)
+            if path in self.bad and self.bad[path] == value:
+                continue  # unusable in the file and not changed here: leave it
+            if section is None:
+                payload[key] = value
+            else:
+                if not isinstance(payload.get(section), dict):
+                    payload[section] = {}
+                payload[section][key] = value
+        nets = {
+            k: {"password": v.password, "last_used": v.last_used}
+            for k, v in self.known_networks.items()
         }
+        if not ("known_networks" in self.bad and self.bad["known_networks"] == nets):
+            payload["known_networks"] = nets
         # atomic replace: a power cut mid-write must never leave a truncated
         # config (this box gets unplugged, not shut down)
         tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:  # secrets live on disk: owner-only
-            f.write(yaml.safe_dump(payload, sort_keys=False))
+            # safe_dump quotes words YAML 1.1 reads as booleans ('NO', 'on'),
+            # so other YAML readers (piellybox-config, …) see them as text too
+            f.write(yaml.safe_dump(payload, sort_keys=False, allow_unicode=True))
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, CONFIG_PATH)
@@ -154,3 +342,37 @@ class Config:
     def forget_network(self, ssid: str) -> None:
         self.known_networks.pop(ssid, None)
         self.save()
+
+
+def _load_networks(v, errors: list[str], c: Config) -> dict[str, KnownNetwork]:
+    """known_networks: SSID -> {password, last_used}. A bare string under a
+    name is taken as its password (and reported); anything else unusable is
+    skipped and reported."""
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        errors.append("known_networks: not a list of networks "
+                      "(<SSID>: {password: …}); ignored")
+        c.bad["known_networks"] = {}
+        return {}
+    nets: dict[str, KnownNetwork] = {}
+    for k, entry in v.items():
+        ssid = _scalar(k)
+        if not ssid:
+            errors.append(f"known_networks: {k!r} is not a network name; ignored")
+            continue
+        if entry is None:
+            nets[ssid] = KnownNetwork(ssid, "")
+        elif isinstance(entry, dict):
+            pw = _scalar(entry.get("password") or "")
+            if pw is None:
+                errors.append(f"known_networks.{ssid}.password is not text; ignored")
+                pw = ""
+            nets[ssid] = KnownNetwork(ssid, pw, _scalar(entry.get("last_used") or "") or "")
+        elif _scalar(entry) is not None:
+            errors.append(f"known_networks.{ssid}: expected 'password: …' under the "
+                          "name; used the value as the password")
+            nets[ssid] = KnownNetwork(ssid, _scalar(entry))
+        else:
+            errors.append(f"known_networks.{ssid}: not usable; ignored")
+    return nets

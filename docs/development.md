@@ -282,7 +282,18 @@ bash dev/dev.sh test                         # host (+ guest when the VM is up)
 
 Unit tests (`tests/test_core.py`) mock nmcli/tailscale/cec — they run anywhere.
 They also cover the generated hotspot config (`apconf.py`) and the image-build
-helpers in `scripts/lib/`.
+helpers in `scripts/lib/`. `tests/test_robustness.py` covers config
+validation, the WiFi-country handling of `install.sh` and `piellybox-config`,
+`watchdog.sh`, saved NetworkManager profiles, *remember* off and Tailscale
+login problems; the shell scripts run there against stub `nmcli`,
+`systemctl`, `curl` and `raspi-config` commands put first on `PATH`
+(`watchdog.sh` does one round with `PIELLYBOX_WATCHDOG_ONCE=1`).
+
+The dev shims (`shim.py`) fake `WifiManager.connect(ssid, password)` without
+the `save` argument the app passes for a network paired with *remember* off,
+and do not fake saved NetworkManager profiles (`saved_profiles()` reads the
+real ones where `nmcli` exists, and is empty elsewhere). Pairing with *remember* off in the dev app therefore fails
+until the shim takes the argument.
 The VM adds the *integration* layer: real Chrome via CDP, real X11 via xdotool,
 a systemd service (the dev one, not the production units). If a change touches `pointer.py`, `app.py` WS handlers, or
 anything in `static/`, prove it in the VM with technique 1–3 above, not just

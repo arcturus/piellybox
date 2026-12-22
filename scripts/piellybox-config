@@ -2,12 +2,13 @@
 # piellybox-config — view/change settings in the PiellyBox config over SSH.
 #
 #   sudo piellybox-config show
+#   sudo piellybox-config get wifi_country (one value, as the app reads it)
 #   sudo piellybox-config setup            (asks for everything, one question each)
 #   sudo piellybox-config set jellyfin_url http://100.64.0.7:8096
 #   sudo piellybox-config set jellyfin_address 100.64.0.7     ("" = normal DNS)
 #   sudo piellybox-config set home_node media-server
 #   sudo piellybox-config set ts_auth_key tskey-auth-…
-#   sudo piellybox-config set wifi_country ES
+#   sudo piellybox-config set wifi_country ES       ("" = keep the system's)
 #   sudo piellybox-config set ap_ssid MyBox-Setup
 #   sudo piellybox-config set ap_passphrase "something-long"     ("" = open)
 #   sudo piellybox-config set portal_probe_url http://example.org/generate_204
@@ -33,15 +34,33 @@ done
 # | set <key> <value> [<key> <value> …]  (all pairs validated, then one write).
 cfg() { "$PY" -c "$CFG_PY" "$CFG_DIR" "$@"; }
 CFG_PY=$(cat <<'EOF'
-import os, sys, yaml
+import os, re, sys, yaml
 d, mode, args = sys.argv[1], sys.argv[2], sys.argv[3:]
 p = os.path.join(d, "config.yaml")
-raw = (yaml.safe_load(open(p)) if os.path.exists(p) else {}) or {}
+
+
+# Read like the control app does (config.yaml_loader): only true/false are
+# booleans, so an unquoted `wifi_country: NO` (Norway) stays "NO".
+class Loader(yaml.SafeLoader):
+    pass
+
+
+Loader.yaml_implicit_resolvers = {
+    k: [(t, rx) for t, rx in v if t != "tag:yaml.org,2002:bool"]
+    for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+Loader.add_implicit_resolver("tag:yaml.org,2002:bool",
+                             re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
+                             list("tTfF"))
+raw = (yaml.load(open(p), Loader=Loader) if os.path.exists(p) else {}) or {}
+if not isinstance(raw, dict):
+    sys.exit(f"{p}: the top level is not a mapping; fix or remove the file")
 # key -> (section or None, yaml key, default)
 WHERE = {
     "jellyfin_url": (None, "jellyfin_url", "http://jellyfin.home.ts.net:8096"),
     "jellyfin_address": (None, "jellyfin_address", ""),
-    "wifi_country": (None, "wifi_country", "US"),
+    # "" = keep the system's regulatory domain
+    "wifi_country": (None, "wifi_country", ""),
     "home_node": ("tailscale", "home_node", "jellyfin"),
     "ts_auth_key": ("tailscale", "auth_key", ""),
     "ap_ssid": ("setup_ap", "ssid", "PiellyBox-Setup"),
@@ -53,11 +72,13 @@ WHERE = {
 
 def get(key):
     section, name, default = WHERE[key]
-    src = raw if section is None else (raw.get(section) or {})
+    src = raw if section is None else raw.get(section)
+    if not isinstance(src, dict):
+        src = {}
     v = src.get(name, default)
     if v is None:
         # an empty `portal_probe_url:` line means "off" to the control app too
-        return "" if key == "portal_probe_url" else default
+        return "" if key in ("portal_probe_url", "wifi_country") else default
     return str(v)
 
 
@@ -79,9 +100,10 @@ def clean(key, val):
             sys.exit("jellyfin_address must be an IP address (e.g. 100.64.0.7), or \"\" "
                      "to resolve the Jellyfin host name normally")
     elif key == "wifi_country":
-        val = val.upper()
-        if not (len(val) == 2 and val.isalpha()):
-            sys.exit("wifi_country must be a 2-letter country code")
+        val = val.strip().upper()
+        if val and not (len(val) == 2 and val.isalpha() and val.isascii()):
+            sys.exit("wifi_country must be a 2-letter country code, or \"\" to keep "
+                     "the system's")
     elif key == "ap_passphrase" and val and not (8 <= len(val) <= 63 and val.isascii()):
         sys.exit("ap_passphrase must be 8-63 ASCII characters, or \"\" for an open hotspot")
     elif key == "ap_ssid" and not 1 <= len(val.encode()) <= 32:
@@ -103,9 +125,10 @@ if mode == "show":
     print(f"jellyfin_url  : {get('jellyfin_url')}")
     print(f"jellyfin_address: {get('jellyfin_address') or '(none: normal DNS)'}")
     print(f"home_node     : {get('home_node')}   (Tailscale host name of the Jellyfin node)")
-    print(f"ts_hostname   : {(raw.get('tailscale') or {}).get('hostname', 'piellybox')}   (this device's tailnet name)")
+    ts = raw.get('tailscale') if isinstance(raw.get('tailscale'), dict) else {}
+    print(f"ts_hostname   : {ts.get('hostname', 'piellybox')}   (this device's tailnet name)")
     print(f"ts_auth_key   : {'set (used on next connect)' if get('ts_auth_key') else 'not set'}")
-    print(f"wifi_country  : {get('wifi_country')}")
+    print(f"wifi_country  : {get('wifi_country') or '(none: the system setting is kept)'}")
     print(f"ap_ssid       : {get('ap_ssid')}")
     print(f"ap_passphrase : {get('ap_passphrase') or '(open hotspot)'}")
     print(f"portal_probe_url: {get('portal_probe_url') or '(captive-portal detection off)'}")
@@ -131,7 +154,8 @@ elif mode == "set":
     tmp = p + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        yaml.safe_dump(raw, f, sort_keys=False)
+        # quotes words YAML 1.1 reads as booleans ('NO'), for any reader
+        yaml.safe_dump(raw, f, sort_keys=False, allow_unicode=True)
         f.flush(); os.fsync(f.fileno())
     try:
         os.chown(tmp, st.st_uid, st.st_gid)
@@ -148,14 +172,20 @@ EOF
 # After a write: push wifi_country to the system, restart the control app once
 # (and the kiosk when the Jellyfin pin changed). Arguments: the changed keys.
 apply_changes() {
+  # PIELLYBOX_NO_APPLY=1: write only (install.sh records the system's own
+  # country this way; it restarts the services itself)
+  [ -z "${PIELLYBOX_NO_APPLY:-}" ] || return 0
   local changed=" $* " kiosk=""
   case "$changed" in *" jellyfin_address "*) kiosk=1 ;; esac
   case "$changed" in *" jellyfin_url "*) [ -z "$(cfg get jellyfin_address)" ] || kiosk=1 ;; esac
   if [[ "$changed" == *" wifi_country "* ]]; then
     # config.yaml is the source; push it to the system regulatory domain too
+    # ("" = keep the system's as it is)
     cc="$(cfg get wifi_country)"
-    if command -v raspi-config >/dev/null; then raspi-config nonint do_wifi_country "$cc" || true
-    elif command -v iw >/dev/null; then iw reg set "$cc" || true; fi
+    if [ -n "$cc" ]; then
+      if command -v raspi-config >/dev/null; then raspi-config nonint do_wifi_country "$cc" || true
+      elif command -v iw >/dev/null; then iw reg set "$cc" || true; fi
+    fi
   fi
   # apply without a full reboot: restart the control app if it runs under systemd
   # Not `list-unit-files | grep -q`: grep exits at the first match, systemctl
@@ -203,6 +233,9 @@ case "$cmd" in
   show)
     cfg show
     ;;
+  get)
+    cfg get "${2:?usage: piellybox-config get <$KEYS>}"
+    ;;
   set)
     key="${2:?usage: piellybox-config set <$KEYS> <value>}"
     [ $# -ge 3 ] || { echo "missing value for $key" >&2; exit 1; }
@@ -249,6 +282,6 @@ case "$cmd" in
     apply_changes "${keys[@]}"
     ;;
   *)
-    echo "usage: piellybox-config show | setup | set <$KEYS> <value>" >&2
+    echo "usage: piellybox-config show | get <key> | setup | set <$KEYS> <value>" >&2
     exit 1;;
 esac
