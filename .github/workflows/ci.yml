@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          # Raspberry Pi OS trixie ships Python 3.13: test what the Pi runs.
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: src/control_app/*.txt
+      - name: Install pinned dependencies
+        run: python -m pip install -r src/control_app/requirements-dev.txt
+      - name: Run the tests
+        run: python -m pytest tests -q
+
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install a pinned shellcheck
+        run: python -m pip install shellcheck-py==0.12.0.1
+      # Severity "warning" and up. Excluded for now (tracked as follow-ups,
+      # remove an exclusion once the scripts are fixed):
+      #   SC2034 unused variable, SC2336 `cp -r` is implementation-defined,
+      #   SC2337 grep -q in a pipefail pipeline can race.
+      # dev/qemu/*.sh is not checked yet (it has SC2068 errors to fix first).
+      - name: Run shellcheck
+        run: |
+          shellcheck --severity=warning --exclude=SC2034,SC2336,SC2337 \
+            scripts/*.sh scripts/lib/*.sh scripts/piellybox-config dev/*.sh

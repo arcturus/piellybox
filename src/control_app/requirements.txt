@@ -1,5 +1,12 @@
-fastapi>=0.110
-uvicorn[standard]>=0.29
-websockets>=12.0
-pyyaml>=6.0
-qrcode[pil]>=7.4
+# Runtime dependencies of the control app, pinned to exact versions.
+# install.sh installs this file into /opt/piellybox/venv on the Pi
+# (Raspberry Pi OS trixie: Python 3.13); every pin needs Python >= 3.11.
+# The versions of their own dependencies are pinned in constraints.txt.
+# To upgrade: change the pin here and in constraints.txt, run the tests
+# (see CONTRIBUTING.md), and say in the PR whether it ran on a Pi.
+-c constraints.txt
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+websockets==17.4
+PyYAML==6.0.5
+qrcode[pil]==8.3.1

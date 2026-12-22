@@ -4,6 +4,9 @@ __pycache__/
 venv/
 .pytest_cache/
 *.img
+# built images and their SHA256SUMS (scripts/build_image.sh): published as
+# release assets, never committed
+dist/
 *.img.xz
 # never commit real secrets (the example stays)
 config/config.yaml
