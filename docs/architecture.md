@@ -52,17 +52,44 @@ There is no TLS: tokens travel in clear on the network.
 ## Kiosk session (no desktop)
 
 The base OS is Raspberry Pi OS **Lite**: there is no desktop, display manager
-or window manager. `piellybox-kiosk.service` runs as the `piellybox` user with
-a login session on tty7 and starts a bare Xorg with `xinit` (`:0 vt7 -nolisten
-tcp -nocursor`); `scripts/kiosk-session.sh` is the only X client. That script
-turns off screen blanking, reads the screen size with `xrandr` (falling back to
-1920×1080) so Chromium can fill the screen without a window manager, waits up
-to 60 s for the control app, then `exec`s Chromium with `--kiosk`, a
-**persistent profile** (`--user-data-dir=$HOME/.chromium-kiosk`, not incognito,
-so the Jellyfin login survives reboots), CDP on
-`--remote-debugging-port=9222` and, when `jellyfin_address` is set,
-`--host-resolver-rules="MAP <jellyfin host> <address>"` (from
-`src/control_app/jellyfin.py chromium-rule`). When Chromium exits, X exits and systemd
+or window manager. `piellybox-kiosk.service` runs as its own user,
+`piellybox-kiosk` (home `/var/lib/piellybox-kiosk`; groups `video`, `render`,
+`audio`, `input`, `tty`), not as the control app's `piellybox`: the kiosk user
+has no sudo rules and cannot read `/etc/piellybox`, so a compromised Chromium
+gets neither (see the privileges part below). The unit has a login session on
+tty7 and runs `scripts/kiosk-session.sh` in three steps:
+
+1. `prepare` (`ExecStartPre`, as root, never failing): runs
+   `src/control_app/jellyfin.py chromium-rule` **as `piellybox`** (with
+   `setpriv`; only that user can read the config) and writes the result —
+   `MAP <jellyfin host> <address>` when `jellyfin_address` is set, else an
+   empty line — to `/run/piellybox/kiosk-host-rules`.
+2. `xinit` (`ExecStart`): writes a new random X cookie (MIT-MAGIC-COOKIE,
+   16 bytes from `/dev/urandom`, given to `xauth` on stdin, never on a command
+   line) to `$RUNTIME_DIRECTORY/Xauthority` (`/run/piellybox-kiosk`, mode 700),
+   then starts a bare Xorg with `xinit` (`:0 vt7 -nolisten tcp -nocursor -auth
+   <that file>`), with the script itself as the only X client.
+3. The session: `xhost +si:localuser:piellybox` lets the control app's user —
+   and only it, by uid over the local socket — use the display, for the
+   `xdotool` keys of the CEC bridge and the pointer fallback (the control unit
+   has `DISPLAY=:0` and no cookie). Then it turns off screen blanking, reads
+   the screen size with `xrandr` (falling back to 1920×1080) so Chromium can
+   fill the screen without a window manager, waits up to 60 s for the control
+   app, and `exec`s Chromium with `--kiosk`, a **persistent profile**
+   (`--user-data-dir=$HOME/.chromium-kiosk`, i.e.
+   `/var/lib/piellybox-kiosk/.chromium-kiosk`, not incognito, so the Jellyfin
+   login survives reboots), DevTools (CDP) with `--remote-debugging-port=9222
+   --remote-debugging-address=127.0.0.1` and, when the rule file has one,
+   `--host-resolver-rules=…`.
+
+DevTools listens on loopback only — Chromium's default, and the
+`--remote-debugging-address` flag says so explicitly (recent Chromium honours
+that flag only in headless mode, so the default is what holds) — but on
+loopback it has no authentication: any local process, of any user, can drive
+the browser through it. That is how the control app (another user) drives the
+TV page; it also means the kiosk is at most as trusted as every local user.
+Not yet checked on a Pi: that `ss -ltnp` shows 9222 bound to `127.0.0.1` only.
+When Chromium exits, X exits and systemd
 restarts the unit. The kiosk unit `Wants=` (not `Requires=`) the control unit,
 so restarting the control app does not kill the kiosk. `install.sh` writes
 `/etc/X11/Xwrapper.config` so the service may start the X server, and
@@ -71,8 +98,9 @@ turn off what a kiosk cannot dismiss — the save-password bubble and leak
 warnings, address/card autofill, translate, and notification/location
 permission prompts (Jellyfin keeps its own login token, so it needs no
 password manager). Sound: PipeWire (`pipewire`, `pipewire-pulse`,
-`wireplumber`) runs as user services of the kiosk's login session and Chromium
-plays through it — on a real Pi 4 Chromium on plain ALSA played nothing over
+`wireplumber`) runs as user services of the kiosk's login session (so as
+`piellybox-kiosk`, with its state in that user's home; `install.sh` enables
+the user units globally) and Chromium plays through it — on a real Pi 4 Chromium on plain ALSA played nothing over
 HDMI while `speaker-test` did; `install.sh` also sets `dtparam=audio=off` so
 the headphone jack's card (otherwise card 0, the default) is gone and HDMI is
 the only output; `/etc/wireplumber/wireplumber.conf.d/50-piellybox.conf` makes
@@ -82,7 +110,9 @@ starting X the unit runs `chvt 7` as root: systemd-logind only gives the
 graphics devices to the session on the active console, and at boot that is
 tty1, so without it Xorg gets "paused" devices, finds no screen and exits in a
 loop. This start-up has run on a Pi 4 (Raspberry Pi OS Lite 64-bit, trixie)
-installed with `install.sh`, with the TV on HDMI0.
+installed with `install.sh`, with the TV on HDMI0 — with the kiosk running as
+`piellybox`, before it had its own user, X cookie and `xhost` rule; the
+current version has not run on a Pi yet.
 
 ## State machine (`state.py`)
 
@@ -350,8 +380,8 @@ change network state go through `sudo -n`, and `/etc/sudoers.d/piellybox`
 (written by `install.sh`) allows only these, with no wildcards:
 `systemctl start|stop` of the two hotspot units, `nmcli radio wifi on`, and
 two small root-owned wrapper scripts that `install.sh` installs in
-`/usr/local/lib/piellybox/` (outside `/opt/piellybox`, which the `piellybox`
-user owns):
+`/usr/local/lib/piellybox/` (a directory that holds nothing else). The kiosk
+runs as another user, `piellybox-kiosk`, which has no sudo rules at all:
 
 - `piellybox-nm` (`scripts/lib/piellybox-nm.sh`): `up NAME` and
   `delete NAME` (WiFi profiles only: `nmcli connection up|delete id NAME`),
@@ -383,18 +413,64 @@ has not been checked on a Pi yet: that NetworkManager stores a password
 given through `passwd-file` with the profile (system-owned secret, so a saved
 network still joins after a reboot), and the whole flow on real hardware.
 
-**The narrow sudo rules do not stop `piellybox` from becoming root.**
-`install.sh` runs `chown -R piellybox:piellybox /opt/piellybox`, so the venv,
-`src/` and `scripts/` belong to `piellybox`, and root runs code from there:
-the `ExecStartPre` of `piellybox-hostapd.service` (`apconf.py up` with the
-venv's Python; `piellybox` may `sudo -n systemctl start` that unit),
-`piellybox-watchdog.service` (`scripts/watchdog.sh`, `User=root`), and
-`piellybox-config` (`/usr/local/bin/piellybox-config` links into
-`scripts/`; admins run it with `sudo`). Any process running as `piellybox`,
-the kiosk's Chromium included, can edit those files and have root run them.
-Until the code and venv that root runs are root-owned (for example
-`/opt/piellybox/{src,scripts,venv}` as `root:root` 755, with `piellybox`
-writing only to its own state directory), treat `piellybox` as root-equivalent.
+**Root runs only root-owned code.** Root runs code from `/opt/piellybox`:
+the `ExecStartPre`/`ExecStopPost` of `piellybox-hostapd.service`
+(`scripts/lib/hotspot-config.sh`, then `apconf.py up|down` with the venv's
+Python; `piellybox` may `sudo -n systemctl start` that unit), `piellybox-watchdog.service` (`scripts/watchdog.sh`,
+`User=root`), the kiosk unit's `prepare` step (`scripts/kiosk-session.sh`),
+and `piellybox-config` (`/usr/local/bin/piellybox-config` links into
+`scripts/`; admins run it with `sudo`). So `install.sh` copies `src/`,
+`scripts/` and `services/` afresh on every run, builds the venv as root (and
+rebuilds one that is not wholly root's, as on boxes installed before),
+precompiles the app's bytecode, and then makes the whole tree `root:root`
+with no group/other write bit (`chown -R root:root`, `chmod -R a+rX,go-w`).
+The control unit sets `PYTHONDONTWRITEBYTECODE=1`. Every root step in the
+units runs a program from a system directory, `/usr/local/lib/piellybox/`
+or `/opt/piellybox` (`tests/test_install_layout.py` checks the units and the
+order of `install.sh`'s steps). The service users write only to their own
+places:
+
+| User | Writes | Reads, not writes |
+|---|---|---|
+| `piellybox` (control app) | `/etc/piellybox` (mode 700: `config.yaml`, 600), home `/var/lib/piellybox` | `/opt/piellybox`; the kiosk's X display (`xhost` rule); Chromium through DevTools on `127.0.0.1:9222` |
+| `piellybox-kiosk` (Xorg, Chromium, PipeWire) | home `/var/lib/piellybox-kiosk` (Chromium profile, WirePlumber state; mode 700), `/run/piellybox-kiosk` (X cookie), `/run/user/<uid>` | `/opt/piellybox`, `/run/piellybox/kiosk-host-rules`; **not** `/etc/piellybox`; no sudo rules |
+| root | everything | — |
+
+`/run/piellybox` (hotspot config, the wrappers' secret files, the kiosk's
+Jellyfin pin) is root's, made at boot by `/etc/tmpfiles.d/piellybox.conf`.
+**The hotspot unit as root touches nothing in `/etc/piellybox`.** `piellybox`
+owns that directory and may start the unit, and the config writer
+(`config.py`) saves `config.yaml` through `config.yaml.tmp`, following a
+symbolic link at that name and `chown`ing through it. Earlier versions
+of this unit ran `apconf.py up` as root on `/etc/piellybox`; with no
+`setup_ap.passphrase` in the file, `up` saved one, so `piellybox` could point
+`config.yaml.tmp` at `/run/piellybox/dnsmasq.conf`, get that file, add a
+`dhcp-script` (dnsmasq runs it as root) and start the DHCP unit: root,
+without an admin. Now the unit's first step,
+`scripts/lib/hotspot-config.sh` (root), runs `apconf.py ensure-passphrase`
+**as `piellybox`** (`setpriv`), so a passphrase the app could not save is
+saved by the file's own user, then reads `config.yaml` as `piellybox` and
+writes a copy into the unit's own directory `/run/piellybox-hotspot`
+(`RuntimeDirectory=`, root's, mode 700, made on every start and removed on
+stop). `apconf.py up|down` run as root with `PIELLYBOX_CONFIG_DIR` pointing
+at that copy: whatever they save lands there, and `piellybox` can put
+nothing in that directory. If the passphrase step fails (`unsaved`), the
+unit fails, as before. The unit is also sandboxed: `ProtectSystem=strict`,
+`ProtectHome=yes`, `PrivateTmp=yes`, writable only `/etc/piellybox` (for
+the step run as `piellybox`), `/run/piellybox` and its own directory.
+`install.sh` stops the kiosk and control units (and `piellybox`'s user
+manager) before it touches the users' files, refuses a `config.yaml` that is
+a symbolic link and removes a stale `config.yaml.tmp` before root writes the
+config.
+
+What is still open: the config writer (`config.py`, also used by
+`piellybox-config`) still follows a symbolic link at `config.yaml.tmp` (the
+fix, `O_EXCL|O_NOFOLLOW` and `fchown`, is in `src/` and not part of this
+change; `tests/test_install_layout.py` has it as an expected failure). So an
+admin's `sudo piellybox-config set …` can still be turned into a root write
+of `piellybox`'s choosing. The hotspot unit no longer is such a path, as
+described above. None of this ownership layout, and not the hotspot unit's
+`setpriv` step, has run on a Pi yet.
 
 ### Pairing connect and the setup hotspot
 
@@ -789,11 +865,27 @@ thin wrappers unit-tested with mocks and still have to be verified on hardware.
 ## Deployment
 
 There is one install procedure, `scripts/install.sh`, for Raspberry Pi OS Lite
-(64-bit), reachable three ways: run from a checkout, piped from a download
+(64-bit), reachable three ways: run from a checkout, downloaded on its own
 (it then fetches the source tarball named by `PIELLYBOX_REPO` /
 `PIELLYBOX_REF` / `PIELLYBOX_TARBALL`, by default
-`github.com/arcturus/piellybox`), or
-on the first boot of a flashable image. `scripts/build_image.sh` builds that
+`github.com/arcturus/piellybox`; `PIELLYBOX_REF` is a branch, a tag or a
+commit, `refs/heads/…` / `refs/tags/…` when a name is both, and becomes
+`<repo>/archive/<ref>.tar.gz`), or
+on the first boot of a flashable image. The whole script is one function,
+`main`, called on its last line with stdin from `/dev/null`: a piped download
+cut short defines no complete `main` and runs nothing, and no command it runs
+can read the rest of the script from bash's stdin. Re-running it converges a
+box to the current layout (root-owned `/opt/piellybox`, the kiosk as
+`piellybox-kiosk`, the homes in `/var/lib`): it stops the kiosk and control
+units, moves `piellybox`'s home from `/opt/piellybox` to
+`/var/lib/piellybox`, takes the kiosk's groups off `piellybox` (it keeps
+`video` for `/dev/cec0`), moves the old Chromium profile (with the Jellyfin
+login), `.pki` and WirePlumber state from `/opt/piellybox` to
+`/var/lib/piellybox-kiosk`, and moves anything else left in `/opt/piellybox`
+other than `src`, `scripts`, `services`, `venv` and `.installed` to
+`/var/backups/piellybox-old-home` (root only). The config, the saved
+networks (NetworkManager's) and Tailscale's state (`/var/lib/tailscale`) are
+not touched. `scripts/build_image.sh` builds that
 image on a Linux box from the official Raspberry Pi OS Lite image: it copies
 the source to `/opt/piellybox-src`, writes the config (example + optional
 preseeded values) as `piellybox.yaml` on the boot partition, optionally

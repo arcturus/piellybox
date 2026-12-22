@@ -85,15 +85,17 @@ desktop needed — the kiosk brings its own bare X session):
 # from a checkout
 git clone https://github.com/arcturus/piellybox && cd piellybox && sudo ./scripts/install.sh
 
-# or piped, without a checkout
-curl -fsSL https://raw.githubusercontent.com/arcturus/piellybox/main/scripts/install.sh \
-  | sudo bash
+# or without a checkout: download, read, run (same tag or commit for the script
+# and the source it fetches; no release is tagged yet — until then a commit, or main)
+REF=v0.1.0
+curl -fsSLo install.sh "https://raw.githubusercontent.com/arcturus/piellybox/$REF/scripts/install.sh"
+less install.sh && sudo PIELLYBOX_REF="$REF" bash install.sh
 ```
 
 | Variable | Meaning |
 |---|---|
 | `PIELLYBOX_REPO` | repo URL to download from when not run from a checkout (default `https://github.com/arcturus/piellybox`) |
-| `PIELLYBOX_REF` | branch to download (default `main`) |
+| `PIELLYBOX_REF` | branch, tag or commit to download (default `main`; `refs/heads/…` / `refs/tags/…` when a name is both) |
 | `PIELLYBOX_TARBALL` | full URL of a source tarball (overrides `PIELLYBOX_REPO`/`PIELLYBOX_REF`) |
 | `PIELLYBOX_CONFIG` | path of a ready-made `config.yaml` to install (only used when none exists yet) |
 

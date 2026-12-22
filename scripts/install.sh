@@ -5,30 +5,98 @@
 #
 # From a checkout:
 #     sudo ./scripts/install.sh
-# By downloading (no checkout needed):
-#     curl -fsSL https://raw.githubusercontent.com/arcturus/piellybox/main/scripts/install.sh \
-#       | sudo bash
+# By downloading (no checkout needed): download, read, then run it, with the
+# same tag or commit for the script and for the source it fetches:
+#     REF=<tag or commit>
+#     curl -fsSLo install.sh "https://raw.githubusercontent.com/arcturus/piellybox/$REF/scripts/install.sh"
+#     less install.sh
+#     sudo PIELLYBOX_REF="$REF" bash install.sh
 #
 # Environment:
 #   PIELLYBOX_REPO      repo URL to download from when not run from a checkout
 #                       (default: https://github.com/arcturus/piellybox)
-#   PIELLYBOX_REF       branch to download (default: main)
+#   PIELLYBOX_REF       branch, tag or commit to download (default: main);
+#                       refs/heads/<branch> or refs/tags/<tag> to pick one when
+#                       a branch and a tag share a name
 #   PIELLYBOX_TARBALL   full URL of a source tarball (overrides REPO/REF)
 #   PIELLYBOX_CONFIG    path of a ready-made config.yaml to install
 #
-# Safe to re-run: refreshes code/units, keeps an existing config.yaml.
+# Safe to re-run: refreshes code/units, keeps an existing config.yaml, and
+# moves a box installed with the older layout (code owned by the service user,
+# kiosk running as that user) to the current one.
+#
+# Everything runs inside main(), called on the last line: a download cut short
+# (`curl … | sudo bash`) has no complete main() and runs nothing, and what main
+# runs reads /dev/null, never the rest of this script on bash's stdin.
 set -euo pipefail
 
 DEFAULT_REPO="https://github.com/arcturus/piellybox"
-DEST=/opt/piellybox
-CONF=/etc/piellybox
+DEST=/opt/piellybox            # code + venv: root's, read-only to everyone else
+CONF=/etc/piellybox            # config: the control app's user only
+APP_USER=piellybox             # the control app (sudo rules, config)
+APP_HOME=/var/lib/piellybox
+KIOSK_USER=piellybox-kiosk     # Xorg + Chromium: no sudo rules, no config
+KIOSK_HOME=/var/lib/piellybox-kiosk   # Chromium profile (Jellyfin login), PipeWire state
+OLD_HOME_BACKUP=/var/backups/piellybox-old-home
+# taken here, outside main(): the path of this script when run from a file
+PIELLYBOX_SELF="${BASH_SOURCE[0]:-}"
 
 log(){ printf '\033[1;33m[piellybox]\033[0m %s\n' "$*"; }
 die(){ printf '\033[1;31m[piellybox] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
+# URL of the source tarball for <ref>: a branch, a tag or a commit. GitHub's
+# archive/<ref>.tar.gz takes any of them; refs/heads/<branch> and
+# refs/tags/<tag> pick one explicitly. Fails on anything that is not a ref name.
+tarball_url() {   # <repo url> <ref>
+  local repo="${1%/}" ref="$2"
+  repo="${repo%.git}"
+  case "$ref" in
+    ""|-*|/*|*/|*..*|*//*|*.lock|*[!A-Za-z0-9._/-]*) return 1 ;;
+  esac
+  printf '%s/archive/%s.tar.gz\n' "$repo" "$ref"
+}
+
+# Boxes installed before the current layout used $DEST (the code tree) as the
+# piellybox user's home, and the kiosk ran as that user: its Chromium profile
+# (with the Jellyfin login), NSS database and WirePlumber state are there.
+# Move those to the kiosk user's home. Anything else in <old> that is not the
+# app's own (caches, other dotfiles) goes to a root-only backup directory, so
+# nothing in the code tree stays private to, or planted by, a service user.
+# Symbolic links are never followed: a link is moved as a link, to the backup.
+migrate_old_home() {   # <old home> <kiosk home> <kiosk user> <backup dir>
+  local old="$1" new="$2" user="$3" backup="$4" rel parent entry name stamp
+  [ -d "$old" ] && [ ! -L "$old" ] || return 0
+  for rel in .chromium-kiosk .pki .local/state/wireplumber; do
+    entry="$old/$rel"
+    [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+    if [ -e "$new/$rel" ] || [ -L "$new/$rel" ]; then
+      log "  $new/$rel already exists; the old $entry goes to $backup"
+      continue
+    fi
+    parent="${rel%/*}"
+    if [ "$parent" != "$rel" ]; then
+      install -d -m 700 -o "$user" -g "$user" "$new/${parent%%/*}" "$new/$parent"
+    fi
+    mv "$entry" "$new/$rel"
+    chown -R "$user:$user" "$new/$rel"   # -R without -L: links are not followed
+    log "  moved $entry to $new/$rel"
+  done
+  stamp="$(date +%Y%m%d%H%M%S)"
+  for entry in "$old"/* "$old"/.[!.]* "$old"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name="${entry##*/}"
+    case "$name" in src|scripts|services|venv|.installed) continue ;; esac
+    install -d -m 700 -o root -g root "$backup"
+    mv "$entry" "$backup/$name.$stamp"
+    log "  moved $entry to $backup/$name.$stamp (root only)"
+  done
+}
+
+main() {
+# (the body is not indented: its heredocs end at column 0)
+
 # ---- locate the source tree (checkout, or download it) ----------------------
-SELF="${BASH_SOURCE[0]:-}"
-SRC=""
+local SELF="$PIELLYBOX_SELF" SRC="" cand REPO REF TARBALL
 if [ -n "$SELF" ] && [ -f "$SELF" ]; then
   cand="$(cd "$(dirname "$SELF")/.." && pwd)"
   [ -d "$cand/src/control_app" ] && SRC="$cand"
@@ -39,12 +107,13 @@ if [ -z "$SRC" ]; then
   TARBALL="${PIELLYBOX_TARBALL:-}"
   if [ -z "$TARBALL" ]; then
     [ -n "$REPO" ] || die "not run from a checkout: set PIELLYBOX_REPO=<repo url> (or PIELLYBOX_TARBALL)"
-    REPO="${REPO%/}"; REPO="${REPO%.git}"
-    TARBALL="$REPO/archive/refs/heads/$REF.tar.gz"
+    TARBALL="$(tarball_url "$REPO" "$REF")" \
+      || die "PIELLYBOX_REF=$REF is not a branch, tag or commit name"
   fi
   command -v curl >/dev/null || die "curl is required to download PiellyBox"
   SRC="$(mktemp -d /tmp/piellybox-src.XXXXXX)"
-  trap 'rm -rf "$SRC"' EXIT
+  # shellcheck disable=SC2064  # expanded now on purpose: SRC is local to main
+  trap "rm -rf '$SRC'" EXIT
   log "Downloading $TARBALL"
   curl -fsSL "$TARBALL" | tar -xz -C "$SRC" --strip-components=1 \
     || die "could not download/unpack $TARBALL"
@@ -53,6 +122,10 @@ fi
 log "Source: $SRC"
 
 [ "$(id -u)" = 0 ] || die "run as root (sudo)"
+# $DEST's code is deleted and copied again below: never install from it
+if [ -d "$DEST" ] && [ "$(cd "$SRC" && pwd -P)" = "$(cd "$DEST" && pwd -P)" ]; then
+  die "run install.sh from a checkout or a download, not from $DEST"
+fi
 
 # ---- packages ---------------------------------------------------------------
 log "Installing packages…"
@@ -73,7 +146,8 @@ fi
 
 # Display stack: bare Xorg + xinit, no desktop / display manager / window
 # manager. xserver-xorg-legacy provides the Xorg wrapper that lets the kiosk
-# service start the X server. dnsmasq-base = the binary without its own service.
+# service start the X server; xauth makes the kiosk's X cookie. dnsmasq-base =
+# the binary without its own service.
 # Sound: PipeWire (+ its PulseAudio server and WirePlumber). Without a sound
 # server Chromium on a Pi 4 plays nothing over HDMI — on real hardware it
 # opened no ALSA device at all, while speaker-test on the same default worked.
@@ -82,7 +156,7 @@ apt-get install -y -qq --no-install-recommends \
   network-manager rfkill iw \
   hostapd dnsmasq-base \
   tailscale \
-  xserver-xorg xserver-xorg-legacy xinit x11-xserver-utils \
+  xserver-xorg xserver-xorg-legacy xinit xauth x11-xserver-utils \
   chromium fonts-dejavu-core fonts-noto-color-emoji \
   cec-utils xdotool \
   pipewire pipewire-pulse wireplumber
@@ -99,25 +173,75 @@ wireplumber.settings = {
 }
 EOF
 
-# ---- service user -----------------------------------------------------------
-log "Creating service user…"
-id -u piellybox &>/dev/null || useradd --system --home "$DEST" --shell /usr/sbin/nologin piellybox
-# video/render: GPU + /dev/cec0; input/tty: X input devices and the kiosk VT
+# ---- service users ------------------------------------------------------------
+# Re-run on a box that is up: stop what runs as the service users first (the
+# home directories and the Chromium profile move; usermod refuses a busy user).
+# Both are started again at the end.
+local u
+for u in piellybox-kiosk piellybox-control; do
+  systemctl stop "$u.service" 2>/dev/null || true
+done
+if id -u "$APP_USER" >/dev/null 2>&1; then
+  # the old kiosk's login session left a user manager (PipeWire) as piellybox
+  systemctl stop "user@$(id -u "$APP_USER").service" 2>/dev/null || true
+fi
+
+log "Service users…"
+# piellybox: the control app — sudo rules below, owns the config.
+# piellybox-kiosk: Xorg + Chromium — no sudo rules, cannot read the config, so
+# a compromised browser gets neither. Neither user owns any code.
+id -u "$APP_USER" &>/dev/null \
+  || useradd --system --home-dir "$APP_HOME" --no-create-home --shell /usr/sbin/nologin "$APP_USER"
+if [ "$(getent passwd "$APP_USER" | cut -d: -f6)" != "$APP_HOME" ]; then
+  # boxes installed before: the home was $DEST, the code tree
+  usermod -d "$APP_HOME" "$APP_USER" \
+    || die "could not move $APP_USER's home to $APP_HOME (a $APP_USER process still running? sudo pkill -u $APP_USER, then run install.sh again)"
+fi
+install -d -m 700 -o "$APP_USER" -g "$APP_USER" "$APP_HOME"
+id -u "$KIOSK_USER" &>/dev/null \
+  || useradd --system --home-dir "$KIOSK_HOME" --no-create-home --shell /usr/sbin/nologin "$KIOSK_USER"
+install -d -m 700 -o "$KIOSK_USER" -g "$KIOSK_USER" "$KIOSK_HOME"
+
+# kiosk: video/render: GPU; audio: sound; input/tty: X input devices and its VT
+local g
 for g in video render audio input tty; do
-  if getent group "$g" >/dev/null; then usermod -aG "$g" piellybox; fi
+  if getent group "$g" >/dev/null; then usermod -aG "$g" "$KIOSK_USER"; fi
+done
+# control app: video only (/dev/cec0 for cec-client). It used to run the kiosk
+# too and had all of the above: take back what it no longer needs.
+if getent group video >/dev/null; then usermod -aG video "$APP_USER"; fi
+for g in render audio input tty; do
+  case " $(id -nG "$APP_USER") " in
+    *" $g "*) gpasswd -d "$APP_USER" "$g" >/dev/null ;;
+  esac
 done
 
+log "Moving what the old layout kept in $DEST…"
+migrate_old_home "$DEST" "$KIOSK_HOME" "$KIOSK_USER" "$OLD_HOME_BACKUP"
+
 # ---- files ------------------------------------------------------------------
+# Root runs code from $DEST (the hotspot unit's apconf.py, the watchdog,
+# piellybox-config under sudo, the kiosk unit's first step), so all of it is
+# root's and read-only to the service users. They write only to their own
+# places: /etc/piellybox (config), /var/lib/piellybox{,-kiosk} (homes), /run.
 log "Copying files to $DEST…"
-mkdir -p "$DEST/src/control_app" "$DEST/scripts" "$DEST/services" "$CONF"
-# trailing /. copies *contents*, so a re-run refreshes in place instead of nesting
-cp -r "$SRC/src/control_app/." "$DEST/src/control_app/"
-cp -r "$SRC/scripts/."         "$DEST/scripts/"
+install -d -m 755 -o root -g root "$DEST"
+# copied again from scratch: nothing stale, nothing left by the old owner
+rm -rf "$DEST/src" "$DEST/scripts" "$DEST/services"
+mkdir -p "$DEST/src/control_app" "$DEST/scripts" "$DEST/services"
+# trailing /. copies the *contents* of the directory
+cp -R "$SRC/src/control_app/." "$DEST/src/control_app/"
+cp -R "$SRC/scripts/."         "$DEST/scripts/"
 cp "$SRC/services/"*.service   "$DEST/services/"
+find "$DEST/src" -name __pycache__ -prune -exec rm -rf {} +
 chmod +x "$DEST/scripts/"*
-ln -sf "$DEST/scripts/piellybox-config" /usr/local/bin/piellybox-config
+ln -sfn "$DEST/scripts/piellybox-config" /usr/local/bin/piellybox-config
 
 log "Deploying config (kept if it already exists)…"
+mkdir -p "$CONF"
+# root reads and writes this directory's files below: no links in the way
+[ ! -L "$CONF/config.yaml" ] || die "$CONF/config.yaml is a symbolic link; put the file itself there"
+rm -f "$CONF/config.yaml.tmp"
 if [ -f "$CONF/config.yaml" ]; then
   log "  $CONF/config.yaml already present, left untouched"
 elif [ -n "${PIELLYBOX_CONFIG:-}" ]; then
@@ -129,17 +253,26 @@ else
 fi
 # hostapd/dnsmasq config is generated from config.yaml now; drop old static copies
 rm -f "$CONF/hostapd.conf" "$CONF/dnsmasq.conf"
-# the control app runs as `piellybox` and both reads and rewrites the config
-chown -R piellybox:piellybox "$CONF"
+# the control app runs as `piellybox` and both reads and rewrites the config;
+# the kiosk user cannot read it (it holds WiFi passwords and the auth key)
+chown -R "$APP_USER:$APP_USER" "$CONF"
 chmod 700 "$CONF"
 chmod 600 "$CONF/config.yaml"
 
 log "Python venv + deps…"
+# a venv the service user owned (the old layout) may hold anything: build a new one
+if [ -L "$DEST/venv" ] || { [ -e "$DEST/venv" ] && [ -n "$(find "$DEST/venv" ! -user root -print -quit)" ]; }; then
+  log "  $DEST/venv was not root's: building it again"
+  rm -rf "$DEST/venv"
+fi
 python3 -m venv "$DEST/venv"
 "$DEST/venv/bin/pip" install --quiet --upgrade pip
 "$DEST/venv/bin/pip" install --quiet -r "$DEST/src/control_app/requirements.txt"
-# $DEST is the service user's home (Chromium profile lives there)
-chown -R piellybox:piellybox "$DEST"
+# bytecode now, as root: the app's user cannot write __pycache__ in $DEST
+"$DEST/venv/bin/python" -m compileall -q "$DEST/src/control_app" >/dev/null \
+  || log "  (could not precompile $DEST/src/control_app; Python compiles it in memory)"
+chown -R root:root "$DEST"
+chmod -R a+rX,go-w "$DEST"
 
 # ---- setup hotspot passphrase (one per box) ----------------------------------
 # Every box gets its own random passphrase, made here (for the flashable image:
@@ -151,7 +284,7 @@ log "Setup hotspot passphrase…"
 AP_MSG="$(PIELLYBOX_CONFIG_DIR="$CONF" "$DEST/venv/bin/python" "$DEST/src/control_app/apconf.py" ensure-passphrase)" \
   || die "$CONF/config.yaml: could not set the setup hotspot passphrase (see message above)"
 log "  $AP_MSG"
-chown piellybox:piellybox "$CONF/config.yaml"
+chown "$APP_USER:$APP_USER" "$CONF/config.yaml"
 chmod 600 "$CONF/config.yaml"
 
 # fail now, not when the hotspot is first needed, if the config is unusable
@@ -160,9 +293,9 @@ PIELLYBOX_CONFIG_DIR="$CONF" "$DEST/venv/bin/python" "$DEST/src/control_app/apco
 
 # ---- privileges -------------------------------------------------------------
 log "Root-owned wrappers for the app's network changes…"
-# Outside $DEST on purpose: $DEST belongs to the piellybox user, and a wrapper
-# it could edit would be root for it. The wrappers check their arguments and
-# run fixed nmcli / tailscale command lines; secrets reach them on stdin.
+# The wrappers check their arguments and run fixed nmcli / tailscale command
+# lines; secrets reach them on stdin. Outside $DEST: only the wrappers are in
+# the sudo rules, and this directory holds nothing else.
 WRAPPERS=/usr/local/lib/piellybox
 install -d -m 755 -o root -g root "$WRAPPERS"
 install -m 755 -o root -g root "$SRC/scripts/lib/piellybox-nm.sh" "$WRAPPERS/piellybox-nm"
@@ -171,7 +304,7 @@ install -m 755 -o root -g root "$SRC/scripts/lib/piellybox-ts.sh" "$WRAPPERS/pie
 log "Sudoers for piellybox (only the commands the app runs)…"
 # Exact command lines and the two wrappers, no nmcli/tailscale wildcards. The
 # wrappers take arguments (sudo passes any), and refuse everything but their
-# own few operations.
+# own few operations. The kiosk user gets no rules at all.
 SUDOERS_TMP="$(mktemp)"
 cat > "$SUDOERS_TMP" <<'EOF'
 piellybox ALL=(root) NOPASSWD: \
@@ -287,7 +420,14 @@ fi
 
 # ---- services ---------------------------------------------------------------
 log "Installing systemd units…"
-cp "$DEST/services/"piellybox-*.service /etc/systemd/system/
+# /run/piellybox (hotspot config, the wrappers' secret files, the kiosk's
+# Jellyfin pin): root's, there from boot — the hotspot unit may write only there.
+cat > /etc/tmpfiles.d/piellybox.conf <<'EOF'
+# PiellyBox (written by install.sh): root's runtime directory.
+d /run/piellybox 0755 root root -
+EOF
+systemd-tmpfiles --create /etc/tmpfiles.d/piellybox.conf || true
+install -m 644 -o root -g root "$DEST/services/"piellybox-*.service /etc/systemd/system/
 systemctl daemon-reload
 # The distro hostapd unit would grab the radio at boot; ours is on-demand.
 systemctl disable --now hostapd.service 2>/dev/null || true
@@ -308,3 +448,6 @@ echo "       sudo piellybox-config set ts_auth_key <tskey-auth-…>"
 echo "       sudo piellybox-config set wifi_country <XX>"
 echo "  2) On the TV: pick a network; pair your phone if it needs a password."
 log "Verify:  systemctl status piellybox-control piellybox-kiosk tailscaled"
+}
+
+main "$@" </dev/null; exit

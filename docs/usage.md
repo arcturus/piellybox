@@ -15,38 +15,66 @@ There are two ways onto a Pi; both end up running the same
 
 Flash **Raspberry Pi OS Lite (64-bit)** (no desktop needed: the kiosk starts
 its own bare X session), boot once with network access, then run the installer
-either from a checkout or piped:
+from a checkout, or download it, read it, and run it:
 
 ```bash
 # from a checkout
 git clone https://github.com/arcturus/piellybox && cd piellybox && sudo ./scripts/install.sh
 
-# or piped, without a checkout
-curl -fsSL https://raw.githubusercontent.com/arcturus/piellybox/main/scripts/install.sh \
-  | sudo bash
+# or without a checkout: download, read, run — the same tag or commit for the
+# script and for the source it fetches (no release is tagged yet: until there
+# is one, use a commit you have looked at, or main)
+REF=v0.1.0
+curl -fsSLo install.sh "https://raw.githubusercontent.com/arcturus/piellybox/$REF/scripts/install.sh"
+less install.sh
+sudo PIELLYBOX_REF="$REF" bash install.sh
+
+# or piped, if you trust that ref without reading it
+curl -fsSL "https://raw.githubusercontent.com/arcturus/piellybox/$REF/scripts/install.sh" \
+  | sudo PIELLYBOX_REF="$REF" bash
 ```
+
+A piped download that is cut short runs nothing: the whole script is one
+function called on its last line.
 
 | Variable | Meaning |
 |---|---|
 | `PIELLYBOX_REPO` | repo URL to download from when not run from a checkout (default `https://github.com/arcturus/piellybox`) |
-| `PIELLYBOX_REF` | branch to download (default `main`) |
+| `PIELLYBOX_REF` | branch, tag or commit to download (default `main`); `refs/heads/<branch>` or `refs/tags/<tag>` when a branch and a tag share a name |
 | `PIELLYBOX_TARBALL` | full URL of a source tarball (overrides `PIELLYBOX_REPO`/`PIELLYBOX_REF`) |
 | `PIELLYBOX_CONFIG` | path of a ready-made `config.yaml` to install instead of the example (ignored if `/etc/piellybox/config.yaml` already exists) |
 
-The installer installs the packages (bare Xorg + xinit, Chromium,
+The installer installs the packages (bare Xorg + xinit + xauth, Chromium,
 NetworkManager, hostapd, dnsmasq, Tailscale from its own apt repo, cec-utils,
-xdotool), creates the `piellybox` service user, copies the app to
-`/opt/piellybox`, drops `/etc/piellybox/config.yaml` (chmod 600), builds a venv,
-writes `/etc/sudoers.d/piellybox` (only the exact commands the app runs),
-allows the kiosk service to start the X server, sets the WiFi country from
-`wifi_country` — only when the config names one; otherwise it keeps the
-country the system already has (e.g. chosen in Raspberry Pi Imager) and
-writes it into `wifi_country` — enables HDMI-CEC, links `piellybox-config` into
-`/usr/local/bin`, and enables and starts the `piellybox-control`,
-`piellybox-kiosk` and `piellybox-watchdog` services.
+xdotool, PipeWire), creates two service users — `piellybox` for the control
+app (home `/var/lib/piellybox`) and `piellybox-kiosk` for Xorg and Chromium
+(home `/var/lib/piellybox-kiosk`, where the Chromium profile with the
+Jellyfin login lives) — copies the app to `/opt/piellybox` and builds its venv
+there, both owned by root and read-only to the service users, drops
+`/etc/piellybox/config.yaml` (readable by `piellybox` only, chmod 600),
+writes `/etc/sudoers.d/piellybox` (only the exact commands the app runs; the
+kiosk user gets none), allows the kiosk service to start the X server, sets
+the WiFi country from `wifi_country` — only when the config names one;
+otherwise it keeps the country the system already has (e.g. chosen in
+Raspberry Pi Imager) and writes it into `wifi_country` — enables HDMI-CEC,
+links `piellybox-config` into `/usr/local/bin`, and enables and starts the
+`piellybox-control`, `piellybox-kiosk` and `piellybox-watchdog` services.
 
 Re-running the installer is safe: it refreshes the code and units and leaves an
 existing `config.yaml` untouched.
+
+**Upgrading a box installed before the kiosk had its own user** (code in
+`/opt/piellybox` owned by `piellybox`): run the installer again, the same way
+as above. It stops the kiosk and the control app while it works (the TV goes
+blank for a few minutes), builds the venv again, moves `piellybox`'s home to
+`/var/lib/piellybox`, creates `piellybox-kiosk` and moves the Chromium profile
+(so Jellyfin stays logged in) and the sound settings from `/opt/piellybox` to
+`/var/lib/piellybox-kiosk`; other leftovers of the old home go to
+`/var/backups/piellybox-old-home` (root only; delete it once the box works).
+The config, the saved WiFi networks and Tailscale's login are kept. If it
+stops with "could not move piellybox's home", a `piellybox` process was still
+running: stop it (`sudo pkill -u piellybox`) and run the installer again.
+Not yet tried on a real box.
 
 #### Option B — flashable image
 
