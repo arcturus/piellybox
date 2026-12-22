@@ -113,18 +113,29 @@ def browser():
     port = _free_port()
     profile = tempfile.mkdtemp(prefix="piellybox-chrome-")
     url = f"http://127.0.0.1:{httpd.server_address[1]}/remote.html"
-    proc = subprocess.Popen(
-        [CHROME, "--headless=new", f"--remote-debugging-port={port}",
-         f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
-         "--window-size=400,800", "about:blank"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    args = [CHROME, "--headless=new", f"--remote-debugging-port={port}",
+            f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+            "--window-size=400,800", "about:blank"]
+    if sys.platform.startswith("linux"):
+        # CI containers often can't set up Chrome's sandbox; it only loads
+        # our own static page here
+        args.insert(1, "--no-sandbox")
+    err = tempfile.TemporaryFile()
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=err)
     try:
-        for _ in range(100):
+        # a cold Chrome on a busy CI runner can take well over 10 s
+        deadline = time.monotonic() + 30
+        while True:
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1)
                 break
             except OSError:
-                time.sleep(0.1)
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    err.seek(0)
+                    tail = err.read().decode(errors="replace")[-2000:]
+                    pytest.fail(f"headless Chrome did not come up on port {port} "
+                                f"(exit={proc.poll()}):\n{tail}")
+                time.sleep(0.2)
         yield url, port
     finally:
         proc.terminate()
@@ -133,6 +144,7 @@ def browser():
         except subprocess.TimeoutExpired:
             proc.kill()
         httpd.shutdown()
+        err.close()
         shutil.rmtree(profile, ignore_errors=True)
 
 
