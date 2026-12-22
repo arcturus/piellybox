@@ -6,9 +6,14 @@ problem without making it public first.
 
 ## Use it on networks you trust
 
-Today a PiellyBox is only as safe as the network it is on. Anyone who can
-reach it over the network can control it. Use it at home, on a hotel or café
-network only if you accept that other guests could drive it, and do not put
+Today a PiellyBox is only as safe as the network it is on. By default only
+the TV's own page and phones paired with a code shown on the TV can control
+it ([#1]), but the control app speaks plain HTTP: anyone who can watch the
+network's traffic can copy a paired phone's token, and with pairing turned
+off anyone who can reach the box (WiFi, setup hotspot, tailnet) can drive it.
+The tailnet is trusted like the LAN: a device on it gets no more and no less
+than one on the WiFi. Use it at home, on a hotel or café network only if you
+accept that other guests watching the traffic could drive it, and do not put
 it on a network you don't control if that worries you.
 
 ## Threat model as it is today
@@ -34,19 +39,23 @@ linked issues.
   `require_pairing: false` in the config file
   (`sudo piellybox-config pairing off`) brings back the open behaviour of
   earlier versions, where anyone on the network (WiFi, hotspot, tailnet)
-  could drive the box. The kiosk's Chromium shows pages PiellyBox does not
-  control (captive-portal sign-in pages, Jellyfin); they do not get the
+  could drive the box. Pages are sent with `X-Frame-Options: DENY` and
+  `Content-Security-Policy: frame-ancestors 'none'`, so another site cannot
+  frame them (clickjacking). The kiosk's Chromium shows pages PiellyBox does
+  not control (captive-portal sign-in pages, Jellyfin); they do not get the
   TV page's access, but the setup does not isolate them further. Not yet
   verified on a real Pi or phone. Details:
   [`docs/architecture.md`](docs/architecture.md#authentication-and-phone-pairing).
 - **The setup hotspot's passphrase is only a WPA2 passphrase** ([#4]).
-  Every box makes its own random one at install (12 characters, about 59
-  bits; a box upgraded from the old shared default gets a new one on its next
-  `install.sh` run), and the control API gives it only to the TV's own page,
-  not to other callers. Whoever learns it — by seeing the TV, or from the
-  config file — can join the hotspot while it is up and reach the
-  unauthenticated API and pairing page; the WiFi password typed on the
-  pairing page travels over plain HTTP inside that WPA2 network. The hotspot
+  There is no shared default any more: every box makes its own random one at
+  install (12 characters, about 59 bits; a box upgraded from the old shared
+  default gets a new one on its next `install.sh` run, and the control app
+  makes one if the config has none), and the control API gives it only to
+  the TV's own page, not to other callers. Whoever learns it — by seeing the
+  TV, or from the config file — can join the hotspot while it is up and
+  reach the pairing page (with pairing off, the whole API); the WiFi
+  password typed on the pairing page travels over plain HTTP inside that
+  WPA2 network. Not yet verified on a real Pi. The hotspot
   now also starts by itself when the box has no network and nobody has
   pressed anything for a minute, so it is up more often than before. An empty
   passphrase makes the hotspot open. New one:
@@ -71,19 +80,23 @@ linked issues.
   `piellybox-kiosk`, with no sudo rules and no access to the config; the
   control app's user may use its display (for TV-remote keys) and, like any
   local process, drive its Chromium through DevTools on `127.0.0.1:9222`. A
-  compromised Chromium can still use the unauthenticated API ([#1]) like
-  anyone on the network. The hotspot unit, which `piellybox` may start, reads
+  compromised Chromium (code running as `piellybox-kiosk`) is a local
+  process: like any local user, it can send the requests the TV page sends
+  and so has the TV page's access to the API ([#1]). The hotspot unit, which `piellybox` may start, reads
   and writes nothing in `/etc/piellybox` as root: it saves a missing hotspot
   passphrase as `piellybox` and runs `apconf.py` as root on a copy of the
   config in its own root-only directory (earlier versions ran it as root on
   `/etc/piellybox`, which let `piellybox` take over root's `/run/piellybox`
   files through a symbolic link, and so get root; `install.sh` brings the new
   unit).
-  **Still open:** the config writer, also used by `piellybox-config` run
-  with `sudo`, writes a temporary file in `/etc/piellybox` without refusing
-  a symbolic link the `piellybox` user could have put there, so `piellybox`
-  can still get root through an admin's next `sudo piellybox-config set …`;
-  and the
+  The config writer (the control app's, and `piellybox-config`'s, which runs
+  with `sudo`) writes `config.yaml` and `paired-phones.json` through a new
+  file with a random name that it creates itself (never an existing name or
+  symbolic link the `piellybox` user put in `/etc/piellybox`), sets its owner
+  and mode on the open file, and renames it into place (earlier versions
+  wrote through `config.yaml.tmp`, which let `piellybox` get root through an
+  admin's next `sudo piellybox-config set …`).
+  **Still open:** the
   wrappers let `piellybox` join a WiFi network, delete a WiFi profile, take
   Tailscale down or up, and log a box that is not logged in into a tailnet
   with a key of its choosing. Boxes installed before these changes get them
@@ -95,9 +108,13 @@ linked issues.
   WiFi passwords. Protect the SD card and SSH access accordingly; with the
   flashable image, `piellybox.yaml` on the boot partition holds the same
   values until the first boot succeeds.
-- The kiosk's Chromium DevTools port (`9222`) is used by the control app to
-  drive the TV page. Chromium binds it to localhost; it is not meant to be
-  reachable from the network.
+- **Chromium's DevTools port** (`9222`) is how the control app drives the TV
+  page. Chromium listens on `127.0.0.1` only (its default;
+  `kiosk-session.sh` also passes `--remote-debugging-address=127.0.0.1`), so
+  it is not reachable from the network — checked on a desktop Chrome, not
+  yet on a Pi. On loopback DevTools has no authentication: any local
+  process, of any user, can drive the kiosk and everything it can do (see
+  [`docs/architecture.md`](docs/architecture.md)).
 
 None of this has had an outside security review.
 

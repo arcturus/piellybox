@@ -57,7 +57,9 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
   verified. On a real Pi 4: `install.sh` from a checkout, the kiosk, Tailscale
   → Jellyfin, the phone remote, CEC arrows on one TV, hotspot pairing and
   HDMI sound (PipeWire) have run; not the image, the piped install or other
-  CEC keys/TVs; captive
+  CEC keys/TVs, and not yet the wave-3 changes (phone pairing with a code,
+  per-box hotspot passphrase and auto-start, root-owned code, the
+  `piellybox-kiosk` user); captive
   portals were only tested against the simulated one. Don't claim otherwise; update README "Future work / not
   implemented" when that changes.
 - Keep README, `docs/*.md` and code comments in step with the code in the
@@ -69,19 +71,34 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
 - The control API needs a paired device (epic #1; `require_pairing`, on by
   default): only the TV's own page (`_from_kiosk`: loopback + own origin +
   own `Host`) goes without a token. A new route is covered by `_deny` in
-  `app.py` (default: kiosk or token, same-site only); never add it to the
-  open or pairing lists, and don't trust loopback alone, without flagging
-  it. Keep `docs/architecture.md`'s route table and the tests in
-  `tests/test_auth.py` in step.
+  `app.py` (default: kiosk or token, same-site only) — use that, don't add
+  ad-hoc auth beside it; never add it to the open or pairing lists, and
+  don't trust loopback alone, without flagging it. Actions only the TV may
+  take go in `_KIOSK_API` (the `_from_kiosk` check). The tailnet is trusted
+  like the LAN: no exemption for Tailscale addresses. HTML pages carry
+  no-framing headers (`_no_framing`). Keep `docs/architecture.md`'s route
+  table and the tests in `tests/test_auth.py` in step.
 
 ## Open epics (GitHub issues)
 
-#1 auth for API / remote / pairing · #2 return from Jellyfin to the PiellyBox
-screens (reuse `CdpSink.navigate` / `current_url`) · #3 captive portals
-(merged in PR #5, awaiting real-network verification) · #4 per-device
-hotspot passphrase.
+All still open; "merged" means the main work landed and hardware checks or
+follow-ups remain.
 
-## Known nits
-
-- `app.py` still uses deprecated `@app.on_event("startup"/"shutdown")`
-  (pytest warns); a lifespan handler would replace it.
+- #1 auth for API / remote / pairing — merged (PR #31); left: TLS,
+  per-device revocation, per-address rate limit; not verified on hardware.
+- #2 return from Jellyfin to the PiellyBox screens (reuse
+  `CdpSink.navigate` / `current_url`) — open.
+- #3 captive portals — merged (PR #5); awaiting real-network verification.
+- #4 per-device hotspot passphrase — merged (PR #27); not verified on
+  hardware (QR join, two boxes differ).
+- #14 never stranded (hotspot auto-start, pairing retry) — merged (PR #27);
+  hardware exit criteria and iOS pairing open.
+- #15 playback on the Pi — HDMI sound done (PR #20); fresh-install sound
+  check, no scans during playback, codec table open.
+- #16 field robustness — merged (PR #24).
+- #17 secrets and privileges — merged (PRs #26, #30, and the config-writer
+  fix); not verified on hardware (upgrade to the `piellybox-kiosk` user).
+- #18 v0.1 release — license, SECURITY.md, CI, versioned install done;
+  owner settings, a hardware pass on `main` and the tag open.
+- #19 phone's own keyboard on the remote — merged (PR #22); real phones and
+  password managers not checked.
