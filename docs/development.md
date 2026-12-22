@@ -19,7 +19,7 @@ are covered in [`usage.md`](usage.md).
 For quick UI/state work you don't need the VM at all:
 
 ```bash
-python3 -m venv .venv-dev && .venv-dev/bin/pip install -r src/control_app/requirements.txt pytest   # once
+python3 -m venv .venv-dev && .venv-dev/bin/pip install -r src/control_app/requirements-dev.txt   # once
 bash dev/dev.sh run         # = python dev/run_dev.py (uses .venv-dev when present)
 # TV:    http://127.0.0.1:8080/
 # phone: http://127.0.0.1:8080/remote
@@ -275,8 +275,8 @@ yet.
 ## Tests
 
 ```bash
-.venv-dev/bin/pip install pytest             # once; pytest must be in the venv
-.venv-dev/bin/python -m pytest tests -q   # from the repo root
+.venv-dev/bin/pip install -r src/control_app/requirements-dev.txt   # once: pinned deps + pytest
+.venv-dev/bin/python -m pytest tests -q      # from the repo root
 bash dev/dev.sh test                         # host (+ guest when the VM is up)
 ```
 
@@ -289,11 +289,20 @@ login problems; the shell scripts run there against stub `nmcli`,
 `systemctl`, `curl` and `raspi-config` commands put first on `PATH`
 (`watchdog.sh` does one round with `PIELLYBOX_WATCHDOG_ONCE=1`).
 
-The dev shims (`shim.py`) fake `WifiManager.connect(ssid, password)` without
-the `save` argument the app passes for a network paired with *remember* off,
-and do not fake saved NetworkManager profiles (`saved_profiles()` reads the
-real ones where `nmcli` exists, and is empty elsewhere). Pairing with *remember* off in the dev app therefore fails
-until the shim takes the argument.
+The dev shims (`shim.py`) fake `WifiManager.connect(ssid, password, save)`
+and `saved_profiles()`: a network joined with `save` on (pairing with
+*remember* on, a known network) gets a fake saved profile for the rest of the
+run; one paired with *remember* off gets none, as on the Pi.
+`tests/test_dev_shim.py` pairs through the dev app both ways.
+`tests/test_pins.py` checks that `requirements.txt` and `constraints.txt`
+pin the same versions, and `tests/test_build_image.py` runs the image
+builder's regulatory-domain step on a fake boot partition.
+
+CI (`.github/workflows/ci.yml`) runs the tests on Python 3.13, `shellcheck`
+on `scripts/` and `dev/` (including `dev/qemu/`; SC2336 is still excluded
+because of `cp -r` in `scripts/install.sh`), and checks that every pinned
+runtime dependency has an aarch64 CPython 3.13 wheel on PyPI, so a pin bump
+cannot break `pip install` on the Pi.
 The VM adds the *integration* layer: real Chrome via CDP, real X11 via xdotool,
 a systemd service (the dev one, not the production units). If a change touches `pointer.py`, `app.py` WS handlers, or
 anything in `static/`, prove it in the VM with technique 1–3 above, not just

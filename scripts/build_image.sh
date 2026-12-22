@@ -70,7 +70,7 @@ ROOT="$WORK/p2"
 log "Injecting PiellyBox source + first-boot installer…"
 PAYLOAD="$ROOT/opt/piellybox-src"
 mkdir -p "$PAYLOAD" "$ROOT/etc/systemd/system/multi-user.target.wants"
-for d in src scripts services config; do cp -r "$SRC/$d" "$PAYLOAD/"; done
+for d in src scripts services config; do cp -R "$SRC/$d" "$PAYLOAD/"; done
 find "$PAYLOAD" -name __pycache__ -prune -exec rm -rf {} +
 chmod +x "$PAYLOAD/scripts/"*.sh "$PAYLOAD/scripts/piellybox-config"
 
@@ -86,9 +86,12 @@ if [ -n "${WIFI_SSID:-}" ]; then
   mkdir -p "$NMDIR"
   python3 "$SRC/scripts/lib/preseed.py" wifi "$NMDIR/piellybox-preseed.nmconnection"
   chmod 600 "$NMDIR/piellybox-preseed.nmconnection"
-  # Raspberry Pi OS keeps WiFi rfkill-blocked until a country is set.
-  CC="$(printf '%s' "${WIFI_COUNTRY:-US}" | tr '[:lower:]' '[:upper:]')"
-  if [ -f "$BOOT/cmdline.txt" ] && ! grep -q 'cfg80211.ieee80211_regdom' "$BOOT/cmdline.txt"; then
+  # Raspberry Pi OS keeps WiFi rfkill-blocked until a country is set: with
+  # WIFI_COUNTRY, set the kernel's regulatory domain too. Without it no
+  # country is guessed (install.sh keeps whatever the system has).
+  CC="$(printf '%s' "${WIFI_COUNTRY:-}" | tr '[:lower:]' '[:upper:]')"
+  if [ -n "$CC" ] && [ -f "$BOOT/cmdline.txt" ] \
+     && ! grep -q 'cfg80211.ieee80211_regdom' "$BOOT/cmdline.txt"; then
     sed -i "1 s/\$/ cfg80211.ieee80211_regdom=$CC/" "$BOOT/cmdline.txt"
   fi
   for f in "$ROOT"/var/lib/systemd/rfkill/*:wlan; do

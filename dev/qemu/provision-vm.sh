@@ -14,14 +14,14 @@ CHROME_URL="https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VER
 
 echo "=== 1. wait for cloud-init ==="
 # NB: `cloud-init status --wait` exits 2 even on success in 25.x — poll the text instead.
-for i in $(seq 1 60); do
-  if ${SSH[@]} 'cloud-init status 2>/dev/null | grep -q "^status: done"'; then break; fi
+for _ in $(seq 1 60); do
+  if "${SSH[@]}" 'cloud-init status 2>/dev/null | grep -q "^status: done"'; then break; fi
   echo "  cloud-init still running…"; sleep 10
 done
-${SSH[@]} 'cloud-init status' || true   # rc is nonzero even on success in 25.x
+"${SSH[@]}" 'cloud-init status' || true   # rc is nonzero even on success in 25.x
 
 echo "=== 2. Chrome-for-testing $CHROME_VER (guest) ==="
-${SSH[@]} bash -s <<EOF
+"${SSH[@]}" bash -s <<EOF
 set -e
 export DEBIAN_FRONTEND=noninteractive
 # Chrome-for-testing isn't in Debian repos — install its shared-lib deps explicitly
@@ -39,7 +39,7 @@ sudo apt-get install -y -qq \\
 EOF
 
 echo "=== 2b. tailscale (Tailscale apt repo — not in Debian proper) ==="
-${SSH[@]} bash -s <<'EOF'
+"${SSH[@]}" bash -s <<'EOF'
 set -e
 export DEBIAN_FRONTEND=noninteractive
 if command -v tailscale >/dev/null; then
@@ -56,19 +56,18 @@ fi
 EOF
 
 echo "=== 3. project venv (pinned deps, guest) ==="
-${SSH[@]} bash -s <<'EOF'
+"${SSH[@]}" bash -s <<'EOF'
 set -e
 cd $HOME/jellybox-deploy/piellybox || { echo "source not deployed — run: bash dev/dev.sh sync"; exit 1; }
 [ -d .venv ] || python3 -m venv .venv
 .venv/bin/pip install --quiet --upgrade pip
-.venv/bin/pip install --quiet \
-  fastapi==0.162.0 "uvicorn[standard]==0.54.0" websockets==17.4 pyyaml==6.0.3 \
-  pytest==9.2.0 qrcode==8.2 pillow==13.0.0
+# the same pins as CI (requirements.txt + constraints.txt + pytest)
+.venv/bin/pip install --quiet -r src/control_app/requirements-dev.txt
 .venv/bin/python -m pytest tests/ -q | tail -1
 EOF
 
 echo "=== 4. autostart service (guest) ==="
-${SSH[@]} bash -s <<'EOF'
+"${SSH[@]}" bash -s <<'EOF'
 set -e
 cat > $HOME/jb-start-all.sh <<'SCRIPT'
 #!/bin/bash
@@ -121,18 +120,18 @@ EOF
 
 echo "=== 5. dev config (host → guest) ==="
 if [ -f "$HERE/.provision-config.yaml" ]; then
-  ${SSH[@]} 'mkdir -p ~/.piellybox-dev'
+  "${SSH[@]}" 'mkdir -p ~/.piellybox-dev'
   scp -i "$HERE/id_ed25519" -P 2222 -o StrictHostKeyChecking=no \
     "$HERE/.provision-config.yaml" ubuntu@localhost:~/.piellybox-dev/config.yaml
-  ${SSH[@]} 'chmod 600 ~/.piellybox-dev/config.yaml && echo "config restored"'
+  "${SSH[@]}" 'chmod 600 ~/.piellybox-dev/config.yaml && echo "config restored"'
 else
   echo "  (no $HERE/.provision-config.yaml — fresh install; edit config on the guest)"
 fi
 
 echo "=== 6. start GUI stack ==="
-${SSH[@]} 'sudo systemctl restart piellybox-dev-gui.service'
+"${SSH[@]}" 'sudo systemctl restart piellybox-dev-gui.service'
 sleep 5
-${SSH[@]} 'curl -s http://127.0.0.1:8080/api/state | head -c 60; echo
+"${SSH[@]}" 'curl -s http://127.0.0.1:8080/api/state | head -c 60; echo
 pgrep -f "chrome-linux64/chrome --no-sandbox" >/dev/null && echo "chrome: UP" || echo "chrome: DOWN"'
 
 echo "PROVISION DONE — verify with: bash dev/dev.sh status"
