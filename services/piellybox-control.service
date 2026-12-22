@@ -4,8 +4,13 @@ After=network-online.target tailscaled.service
 Wants=network-online.target
 
 [Service]
+# Code and venv are root's and read-only here (install.sh precompiles the
+# bytecode); this user writes only its config and its home.
 WorkingDirectory=/opt/piellybox/src/control_app
 Environment="PIELLYBOX_CONFIG_DIR=/etc/piellybox"
+Environment="PYTHONDONTWRITEBYTECODE=1"
+# The kiosk's X display (another user's): kiosk-session.sh lets this user in
+# with `xhost +si:localuser:piellybox`, for xdotool (CEC keys, pointer fallback).
 Environment="DISPLAY=:0"
 # 0.0.0.0: the phone must reach /pair on the setup hotspot (192.168.4.1:8080)
 # and /remote on the LAN. NOTE: the API has no authentication yet.

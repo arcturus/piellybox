@@ -6,10 +6,15 @@ Wants=piellybox-control.service
 Conflicts=getty@tty7.service
 
 [Service]
-User=piellybox
+# Its own user, not the control app's: a compromised Chromium gets neither the
+# app's sudo rules nor its config (WiFi passwords, auth key). Groups (video,
+# render, audio, input, tty) and the home with the Chromium profile:
+# install.sh.
+User=piellybox-kiosk
 # A real login session on tty7 so the X server gets the display and input
-# devices; xinit starts Xorg and runs kiosk-session.sh as its only client —
-# no display manager, no window manager, no desktop.
+# devices (and the user's PipeWire starts); xinit starts Xorg and runs
+# kiosk-session.sh as its only client — no display manager, no window
+# manager, no desktop.
 PAMName=login
 TTYPath=/dev/tty7
 TTYReset=yes
@@ -20,12 +25,20 @@ StandardError=journal
 UtmpIdentifier=tty7
 UtmpMode=user
 Environment=XDG_SESSION_TYPE=x11
-WorkingDirectory=/opt/piellybox
+WorkingDirectory=~
+# The X cookie (Xauthority) lives here, readable by this user only.
+RuntimeDirectory=piellybox-kiosk
+RuntimeDirectoryMode=0700
 # Bring tty7 to the foreground first (as root: the "+"). systemd-logind only
 # hands the DRM devices to the session on the active VT; at boot that is tty1,
 # so without this Xorg gets paused fds, finds no screen and exits in a loop.
 ExecStartPre=+/usr/bin/chvt 7
-ExecStart=/usr/bin/xinit /opt/piellybox/scripts/kiosk-session.sh -- :0 vt7 -nolisten tcp -nocursor
+# As root, never failing (the "-"): the Jellyfin address pin for Chromium,
+# read from config.yaml as the control app's user (this user cannot read the
+# config), written to /run/piellybox/kiosk-host-rules. Root-owned script.
+ExecStartPre=-+/opt/piellybox/scripts/kiosk-session.sh prepare
+# A fresh X cookie, then xinit … -- :0 vt7 -nolisten tcp -nocursor -auth <cookie>
+ExecStart=/opt/piellybox/scripts/kiosk-session.sh xinit
 Restart=always
 RestartSec=3
 

@@ -49,25 +49,26 @@ linked issues.
   wrappers, which refuse any operation, option or extra argument the app does
   not use (no `tailscale up --ssh`, no other tailnet settings, no
   `passwd-file` of the caller's choosing). It also turns off sudo's logging of
-  the `piellybox` user's allowed commands. **The `piellybox` user can still
-  become root.** The sudo rules are narrow, but `install.sh` makes
-  `/opt/piellybox` (the venv, `src/` and `scripts/`) owned by `piellybox`, and
-  root runs code from that tree: `piellybox-hostapd.service` runs
-  `/opt/piellybox/src/control_app/apconf.py` with the venv's Python as root
-  before starting hostapd (and the sudo rules let `piellybox` start that
-  unit), `piellybox-watchdog.service` runs `/opt/piellybox/scripts/watchdog.sh`
-  as root, and `/usr/local/bin/piellybox-config`, which admins run with
-  `sudo`, is a link to `/opt/piellybox/scripts/piellybox-config`. Anything
-  running as `piellybox` — which includes the kiosk's Chromium, since the
-  kiosk does not run as its own user yet — can edit one of those files and
-  have root run it. Until the code and venv that root runs are root-owned,
-  treat `piellybox` as equivalent to root. Short of that, the wrappers also
-  let it join a WiFi network, delete a WiFi profile, take Tailscale down or
-  up, and log a box that is not logged in into a tailnet with a key of its
-  choosing. Boxes
-  installed before this change keep the old sudoers file and passwords
-  already logged until `install.sh` is run again and the old logs rotate out.
-  Not yet verified on a real Pi.
+  the `piellybox` user's allowed commands. The code root runs —
+  `/opt/piellybox` (the venv, `src/`, `scripts/`), used by the hotspot and
+  watchdog units, the kiosk unit's first step and `piellybox-config` — is
+  owned by root and not writable by the service users; they write only the
+  config (`/etc/piellybox`, the app's user) and their own homes in
+  `/var/lib`. The kiosk (Xorg + Chromium) runs as its own user,
+  `piellybox-kiosk`, with no sudo rules and no access to the config; the
+  control app's user may use its display (for TV-remote keys) and, like any
+  local process, drive its Chromium through DevTools on `127.0.0.1:9222`. A
+  compromised Chromium can still use the unauthenticated API ([#1]) like
+  anyone on the network. **Still open:** `piellybox-config`, run with `sudo`,
+  writes a temporary file in `/etc/piellybox` without refusing a symbolic
+  link the `piellybox` user could have put there, so `piellybox` can still
+  get root through an admin's next `sudo piellybox-config set …`; and the
+  wrappers let `piellybox` join a WiFi network, delete a WiFi profile, take
+  Tailscale down or up, and log a box that is not logged in into a tailnet
+  with a key of its choosing. Boxes installed before these changes get them
+  (new sudoers file, root-owned code, kiosk user, Chromium profile moved with
+  the Jellyfin login) when `install.sh` is run again; passwords already
+  logged stay until the old logs rotate out. Not yet verified on a real Pi.
 - **Secrets in the config file.** `/etc/piellybox/config.yaml` holds the
   Tailscale auth key until it has been used (it is then cleared) and saved
   WiFi passwords. Protect the SD card and SSH access accordingly; with the

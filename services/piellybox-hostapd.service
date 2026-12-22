@@ -5,6 +5,7 @@ After=network.target
 
 [Service]
 Environment="PIELLYBOX_CONFIG_DIR=/etc/piellybox"
+# Runs as root, from root-owned code only (/opt/piellybox is root's).
 # Render /run/piellybox/{hostapd,dnsmasq}.conf from config.yaml (the single
 # source of truth), take the interface from NetworkManager, assign the address.
 ExecStartPre=/opt/piellybox/venv/bin/python /opt/piellybox/src/control_app/apconf.py up
@@ -12,3 +13,11 @@ ExecStart=/usr/sbin/hostapd /run/piellybox/hostapd.conf
 # Hand the interface back to NetworkManager for client mode.
 ExecStopPost=-/opt/piellybox/venv/bin/python /opt/piellybox/src/control_app/apconf.py down
 Restart=no
+# The control app's user may start this unit, and apconf.py may write
+# config.yaml (a passphrase the app could not save) in a directory that user
+# owns: as root, write nowhere but there and /run/piellybox (made at boot by
+# /etc/tmpfiles.d/piellybox.conf, which install.sh writes).
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=-/etc/piellybox -/run/piellybox

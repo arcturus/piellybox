@@ -3,6 +3,7 @@ Description=PiellyBox health watchdog (wifi / tailscale recovery)
 After=network-online.target piellybox-control.service
 
 [Service]
+# Runs as root, from root-owned code only (/opt/piellybox is root's).
 ExecStart=/opt/piellybox/scripts/watchdog.sh
 Restart=always
 RestartSec=10
