@@ -127,10 +127,12 @@ def test_unusable_passphrase_is_reported_without_its_value(C):
 def test_save_keeps_the_files_owner(C, monkeypatch):
     C.CONFIG_PATH.write_text("setup_ap:\n  ssid: X\n")
     st = os.stat(C.CONFIG_PATH)
-    chowns = []
-    monkeypatch.setattr(os, "chown", lambda p, u, g: chowns.append((u, g)))
+    chowns, by_name = [], []
+    # on the open file, never by name (a name in that directory may be a link)
+    monkeypatch.setattr(os, "fchown", lambda fd, u, g: chowns.append((u, g)))
+    monkeypatch.setattr(os, "chown", lambda p, u, g: by_name.append(p))
     C.Config.load().save()
-    assert chowns == [(st.st_uid, st.st_gid)]
+    assert chowns == [(st.st_uid, st.st_gid)] and by_name == []
 
 
 def _apconf(cfg_dir, *args):

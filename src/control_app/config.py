@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -429,23 +430,38 @@ def _write(payload: dict) -> None:
 
     text = yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:  # secrets live on disk: owner-only
-        # safe_dump quotes words YAML 1.1 reads as booleans ('NO', 'on'),
-        # so other YAML readers (piellybox-config, …) see them as text too
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    # written as root (apconf.py in the hotspot unit, install.sh): keep the
-    # owner the file (or its directory) has, so the service user can still
-    # read it. As that user this is a no-op.
+    # Written as root too (install.sh, `sudo piellybox-config` uses the same
+    # pattern) in a directory the service user owns: that user may have put a
+    # symbolic link anywhere in it. So: a new file under a fresh random name
+    # (mkstemp: O_CREAT|O_EXCL, refuses an existing name or link), owner and
+    # mode set on the open descriptor, never by name, then renamed over the
+    # config. A link at config.yaml itself is replaced, not followed.
     try:
-        st = os.stat(CONFIG_PATH if CONFIG_PATH.exists() else CONFIG_DIR)
-        os.chown(tmp, st.st_uid, st.st_gid)
-    except OSError:
-        pass
-    os.replace(tmp, CONFIG_PATH)
+        st = os.lstat(CONFIG_PATH)
+    except FileNotFoundError:
+        st = os.stat(CONFIG_DIR)
+    fd, tmp = tempfile.mkstemp(prefix=CONFIG_PATH.name + ".", suffix=".tmp", dir=CONFIG_DIR)
+    try:
+        with os.fdopen(fd, "w") as f:  # secrets live on disk: owner-only
+            os.fchmod(f.fileno(), 0o600)
+            # as root: keep the owner the file (or its directory) has, so the
+            # service user can still read it. As that user this is a no-op.
+            try:
+                os.fchown(f.fileno(), st.st_uid, st.st_gid)
+            except OSError:
+                pass
+            # safe_dump quotes words YAML 1.1 reads as booleans ('NO', 'on'),
+            # so other YAML readers (piellybox-config, …) see them as text too
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, CONFIG_PATH)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _load_networks(v, errors: list[str], c: Config) -> dict[str, KnownNetwork]:
