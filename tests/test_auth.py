@@ -409,6 +409,23 @@ def test_pages_and_health_stay_open(A, path):
     assert asgi_http(A.app, "GET", path, host=PHONE_IP, headers={"Host": BOX})[0] == 200
 
 
+@pytest.mark.parametrize("path, host", [
+    ("/", KIOSK_IP), ("/", PHONE_IP), ("/pair", PHONE_IP), ("/remote", TAILNET_IP)])
+def test_pages_may_not_be_framed_by_other_sites(A, path, host):
+    """Clickjacking: no page may be shown in another site's frame."""
+    status, headers, _ = asgi_http(A.app, "GET", path, host=host, headers={"Host": BOX})
+    h = {k.lower(): v for k, v in headers}
+    assert status == 200 and h["content-type"].startswith("text/html")
+    assert h["x-frame-options"] == "DENY"
+    assert h["content-security-policy"] == "frame-ancestors 'none'"
+
+
+def test_json_answers_carry_no_framing_headers(A):
+    _, headers, _ = asgi_http(A.app, "GET", "/health", host=PHONE_IP)
+    names = {k.lower() for k, _ in headers}
+    assert "x-frame-options" not in names and "content-security-policy" not in names
+
+
 def test_health_says_nothing_else(A):
     _, _, raw = asgi_http(A.app, "GET", "/health", host=PHONE_IP,
                           headers={"Origin": "http://evil.test"})

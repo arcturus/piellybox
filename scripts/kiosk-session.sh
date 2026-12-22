@@ -70,7 +70,7 @@ session() {
   # Wait for the control app (up to 60s) so the first paint isn't an error page.
   i=0
   while [ "$i" -lt 60 ]; do
-    curl -sf -o /dev/null http://127.0.0.1:8080/api/state && break
+    curl -sf -o /dev/null http://127.0.0.1:8080/health && break
     i=$((i + 1)); sleep 1
   done
 

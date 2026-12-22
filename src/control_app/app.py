@@ -796,7 +796,7 @@ def _deny(conn: HTTPConnection) -> Response | None:
         return JSONResponse({"ok": False, "error": "only the TV's own page"},
                             status_code=403)
     if path == "/api/state" and _local_program(conn):
-        return None   # the watchdog and the kiosk start script read the state
+        return None   # the watchdog reads wifi_busy (the kiosk script uses /health)
     if _authorized(conn):
         return None
     return JSONResponse({"ok": False, "error": "not paired", "pair": True},
@@ -818,6 +818,22 @@ async def _count_remote_requests(request: Request, call_next):
     if not _loopback(request.client.host if request.client else None):
         _note_input()
     return await call_next(request)
+
+
+# Clickjacking: no other site may show these pages in a frame (and trick a
+# paired phone into pressing buttons). Registered last, so it is the outermost
+# middleware and also marks pages the guard answers itself.
+_NO_FRAMING = {"X-Frame-Options": "DENY",
+               "Content-Security-Policy": "frame-ancestors 'none'"}
+
+
+@app.middleware("http")
+async def _no_framing(request: Request, call_next):
+    response = await call_next(request)
+    if response.headers.get("content-type", "").startswith("text/html"):
+        for k, v in _NO_FRAMING.items():
+            response.headers.setdefault(k, v)
+    return response
 
 
 async def _ws_admit(socket: WebSocket) -> tuple[bool, bool, str | None]:
