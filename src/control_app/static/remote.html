@@ -35,6 +35,14 @@
   .drow{display:flex;gap:10px;width:min(78vw,46dvh,340px)}
   .drow button{flex:1;font-size:16px;padding:14px 6px}
   #pbtn2.on{background:var(--acc);color:#1a1208;border-color:var(--acc)}
+  /* type bar: a real text field, so the phone's own keyboard opens */
+  #typebar{display:flex;gap:6px;padding:10px 14px 0;margin:0;background:var(--bg)}
+  #typer{flex:1;min-width:0;border:1px solid var(--line);background:#151821;color:var(--fg);border-radius:10px;padding:10px 12px;
+         font-size:16px;/* >=16px: iOS zooms into smaller fields */user-select:text;-webkit-user-select:text}
+  #typer:focus{outline:none;border-color:var(--acc)}
+  #typer::placeholder{color:var(--mut)}
+  #typebar button{flex:none;padding:10px 12px}
+  #tpw.on{background:var(--acc);color:#1a1208;border-color:var(--acc)}
   /* virtual keyboard */
   #kb{position:fixed;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));background:#10131a;border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom));display:none;z-index:50}
   #kb.open{display:block}
@@ -64,6 +72,13 @@
     <button data-key="home" aria-label="home">⌂ Home</button>
   </div>
 </div>
+<form id="typebar" autocomplete="off">
+  <input id="typer" type="text" placeholder="Type here → TV" aria-label="type on the TV"
+         autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send">
+  <button type="button" id="tpw" title="hide what you type (passwords)" aria-label="hide typing">🔒</button>
+  <button type="button" id="tbs" title="backspace on the TV" aria-label="backspace">⌫</button>
+  <button type="submit" id="tent" title="Enter on the TV" aria-label="enter">⏎</button>
+</form>
 <div class="dock">
   <button id="lbtn" title="left click at cursor">🖱 Click</button>
   <button id="rbtn" title="right click at cursor">Right</button>
@@ -175,10 +190,87 @@ function setDpad(on){
 pbtn2.onclick=()=>setDpad(!document.body.classList.contains('dpad'));
 try{ if(localStorage.getItem('piellybox.dpad')) setDpad(true); }catch(_){}
 
-// ---- virtual keyboard ------------------------------------------------------
-// Types into whatever field has focus on the TV (e.g. Jellyfin login form).
-// Each tap sends {type:"key", key:<CDP key value>, text:<char>} over the WS;
-// the app injects it via CDP Input.dispatchKeyEvent. Shift is a toggle.
+// ---- typing on the TV ------------------------------------------------------
+// Text goes to whatever field has focus on the TV (e.g. the Jellyfin login
+// form) as one {type:"key", key, text:<char>} message per character; the app
+// injects each through CDP Input.dispatchKeyEvent. ASCII letters, digits and
+// space keep key == char (real KeyA/Digit5 events on the TV). Everything else
+// is sent as key "Unidentified" (what Chrome on Android reports for soft-
+// keyboard input): the app derives the key's virtual keycode from `key`, and
+// for punctuation that code collides with editing keys ('.' = Delete,
+// '#' = End, '$' = Home, '%'/'&'/"'"/'(' = arrows), which moved the caret
+// instead of typing.
+function charMsg(ch){
+  const plain=/^[A-Za-z0-9 ]$/.test(ch);
+  return {type:'key',key:plain?ch:'Unidentified',text:ch};
+}
+// one message per code point (an emoji is one character, not two halves)
+function sendText(s){ for(const ch of s) send(charMsg(ch)); }
+
+// ---- type bar: the phone's own keyboard -----------------------------------
+// A real text field, so the phone opens its own keyboard (any language,
+// symbols, paste, autofill). Whatever lands in the field is sent and the
+// field is emptied, ready for more; while an IME is composing (Gboard's
+// underlined word, Chinese/Japanese input) nothing is sent until the text is
+// committed. Backspace on the empty field and Enter go to the TV as keys.
+// The placeholder echoes what was sent since the last Enter (as dots while
+// 🔒 hides typing).
+const typebar=document.getElementById('typebar'), typer=document.getElementById('typer'),
+      tpw=document.getElementById('tpw');
+const TYPER_HINT=typer.placeholder;
+let composing=false, echo='';
+function showEcho(){
+  const shown=typer.type==='password' ? '•'.repeat([...echo].length) : echo;
+  typer.placeholder=shown ? 'sent: '+[...shown].slice(-24).join('') : TYPER_HINT;
+}
+function flushTyper(){
+  const v=typer.value;
+  if(!v) return;
+  typer.value='';
+  sendText(v);
+  echo+=v; showEcho();
+}
+function typerBackspace(){
+  send({type:'key',key:'Backspace'});
+  echo=[...echo].slice(0,-1).join(''); showEcho();
+}
+function typerEnter(){
+  flushTyper();
+  send({type:'key',key:'Enter'});
+  echo=''; showEcho();
+}
+typer.addEventListener('compositionstart',()=>{ composing=true; });
+typer.addEventListener('compositionend',()=>{
+  composing=false;
+  // after the IME's own last input event (Safari fires it after this one)
+  setTimeout(flushTyper,0);
+});
+typer.addEventListener('input',e=>{
+  if(composing||e.isComposing) return;
+  flushTyper();    // typed key, paste, autofill, dictation, accepted suggestion
+});
+typer.addEventListener('keydown',e=>{
+  if(composing||e.isComposing||e.keyCode===229) return;   // the IME's key
+  if(e.key==='Backspace' && !typer.value){ e.preventDefault(); typerBackspace(); }
+  else if(e.key==='Enter'){ e.preventDefault(); typerEnter(); }
+});
+// the keyboard's Go/Send key when it doesn't fire a keydown, and ⏎
+typebar.addEventListener('submit',e=>{ e.preventDefault(); typerEnter(); });
+document.getElementById('tbs').onclick=typerBackspace;
+tpw.onclick=()=>{
+  const hide=typer.type!=='password';
+  typer.type=hide?'password':'text';
+  typer.autocomplete=hide?'current-password':'off';
+  tpw.classList.toggle('on',hide);
+  showEcho();
+};
+// tapping the bar's buttons must not take focus from the field (that would
+// close the phone keyboard)
+typebar.querySelectorAll('button').forEach(b=>b.addEventListener('mousedown',e=>e.preventDefault()));
+
+// ---- ⌨ Keys: built-in keyboard ---------------------------------------------
+// Letters, digits, a few symbols; for desktop use or when the phone keyboard
+// is in the way. Shift is a toggle.
 const kb=document.getElementById('kb');
 let shiftOn=false;
 
@@ -190,12 +282,7 @@ const KB_ROWS=[
 ];
 
 function keyMsg(ch){
-  if(/[a-z]/i.test(ch)){
-    const up=shiftOn?ch.toUpperCase():ch;
-    return {type:'key',key:up,text:up};
-  }
-  if(ch===' ') return {type:'key',key:' ',text:' '};
-  return {type:'key',key:ch,text:ch};   // symbols: key == char
+  return charMsg(shiftOn&&/[a-z]/.test(ch) ? ch.toUpperCase() : ch);
 }
 
 function addKey(row, label, flex, onTap){
