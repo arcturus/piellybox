@@ -36,16 +36,20 @@ def test_dev_app_pairing_with_remember_on_and_off(A, sim, monkeypatch, remember)
     obs = A.observe()
     assert obs.wifi_connected and obs.active_ssid == "Sky_5G"
     assert ("Sky_5G" in A.cfg.known_networks) is remember
-    # remember off leaves no saved profile behind, like the real WifiManager
-    assert ("Sky_5G" in w.saved_profiles()) is remember
+    # either way NetworkManager lists a profile for it until the Pi reboots
+    # (remember off: in memory only, not on disk), so the shim lists one too
+    assert w.saved_profiles() == {"Sky_5G": ["Sky_5G"]}
     assert S.transition(A.sm.cur, obs).state != S.State.WIFI_CONNECTING
 
 
-def test_shim_saved_profiles_track_saved_connects(sim):
+def test_shim_saved_profiles_list_saved_and_in_memory_connects(sim):
+    # like `nmcli connection show` on the Pi before a reboot: a save=False
+    # join (`connection add save no`) is listed as well as a saved one
     _, w, _ = sim
     assert w.saved_profiles() == {}
     w.connect("BT-8F3A", "pw", save=False)
-    assert w.saved_profiles() == {} and w.active_ssid() == "BT-8F3A"
+    assert w.saved_profiles() == {"BT-8F3A": ["BT-8F3A"]}
+    assert w.active_ssid() == "BT-8F3A"
     w.connect("Sky_5G", "pw")
-    assert w.saved_profiles() == {"Sky_5G": ["Sky_5G"]}
-    assert w.has_profile("Sky_5G") and not w.has_profile("BT-8F3A")
+    assert w.saved_profiles() == {"BT-8F3A": ["BT-8F3A"], "Sky_5G": ["Sky_5G"]}
+    assert w.has_profile("Sky_5G") and w.has_profile("BT-8F3A")

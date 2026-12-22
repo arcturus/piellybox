@@ -290,9 +290,12 @@ login problems; the shell scripts run there against stub `nmcli`,
 (`watchdog.sh` does one round with `PIELLYBOX_WATCHDOG_ONCE=1`).
 
 The dev shims (`shim.py`) fake `WifiManager.connect(ssid, password, save)`
-and `saved_profiles()`: a network joined with `save` on (pairing with
-*remember* on, a known network) gets a fake saved profile for the rest of the
-run; one paired with *remember* off gets none, as on the Pi.
+and `saved_profiles()`: every network joined gets a fake profile for the rest
+of the run. On the Pi a network paired with *remember* off gets an in-memory
+NetworkManager profile (`connection add save no`): nothing is written to
+disk, but `saved_profiles()` lists it until the Pi reboots, so the app treats
+the network as known until then. The dev app never reboots, so the shim
+keeps it listed.
 `tests/test_dev_shim.py` pairs through the dev app both ways.
 `tests/test_pins.py` checks that `requirements.txt` and `constraints.txt`
 pin the same versions, and `tests/test_build_image.py` runs the image
