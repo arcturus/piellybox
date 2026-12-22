@@ -62,6 +62,12 @@ CEC_UI_COMMANDS: dict[int, str] = {
     0x4B: "next",        # Forward
     0x4C: "previous",    # Backward
     0x61: "playpause",   # Pause-Play Function
+    # colour keys (spec: F1 Blue, F2 Red, F3 Green, F4 Yellow): never typed
+    # into the page, only usable as the return-to-PiellyBox key (kiosk.return_key)
+    0x71: "blue",
+    0x72: "red",
+    0x73: "green",
+    0x74: "yellow",
     0x91: "back",        # Samsung "Return" (vendor code, libcec: "return (samsung)")
     **{0x20 + d: str(d) for d in range(10)},   # number keys 0-9
 }
@@ -84,7 +90,23 @@ CEC_NAME_MAP: dict[str, str] = {
     "stop": "stop",
     "rewind": "rewind",
     "fast forward": "fastforward",
+    "f1 (blue)": "blue",
+    "f2 (red)": "red",
+    "f3 (green)": "green",
+    "f4 (yellow)": "yellow",
 }
+
+# Keys the app may use for itself but that have no keystroke in Chromium:
+# never handed to xdotool (an unknown keysym would only log an error).
+# "back_long" is the long press of Back (LongPress below).
+NOT_TYPED = frozenset({"red", "green", "yellow", "blue", "back_long"})
+
+# kiosk.return_key values (config.yaml): which remote key brings the PiellyBox
+# screens back from Jellyfin. "home" = Root Menu (0x09); "back_long" = Back
+# held for LONG_PRESS_S; the colour keys for TVs that keep both to themselves.
+RETURN_KEYS = ("home", "back_long", "red", "green", "yellow", "blue")
+# how long Back must be held to count as "back_long"
+LONG_PRESS_S = 1.0
 
 # normalized name -> xdotool keyname (what Chromium actually receives)
 XDO_KEY_MAP: dict[str, str] = {
@@ -260,7 +282,7 @@ class CECBackend:
 # xdotool injection (X11 only).
 def inject_xdotool(ev: KeyEvent) -> None:
     key = XDO_KEY_MAP.get(ev.key, ev.key)
-    if not ev.pressed:
+    if not ev.pressed or not ev.key or ev.key in NOT_TYPED:
         return
     try:
         subprocess.run(
@@ -272,18 +294,81 @@ def inject_xdotool(ev: KeyEvent) -> None:
         pass
 
 
-class InputBridge:
-    """Holds the active backend and the inject sink."""
+class LongPress:
+    """Tells a short press of one key from a long one, from CEC frames.
 
-    def __init__(self, sink: Callable[[KeyEvent], None] = inject_xdotool):
+    Only used when kiosk.return_key is "back_long". A CEC press of `key`
+    (User Control Pressed, 0x44) is held back until its release (0x45, which
+    carries no key code): released within `hold` seconds it goes on as the
+    plain key, held longer it goes on as `<key>_long`. TVs that repeat the
+    pressed frame while the key is down end it early: a repeat past `hold`
+    fires the long press at once and the release is swallowed. Any other key
+    pressed meanwhile first sends the held key as a short press (a release
+    went missing). Every other key passes straight through.
+
+    Pure apart from `clock` (injectable for tests); not thread-safe, but the
+    CEC pump is a single thread.
+    """
+
+    def __init__(self, key: str, out: Callable[[KeyEvent], None],
+                 hold: float = LONG_PRESS_S,
+                 clock: Callable[[], float] = time.monotonic):
+        self.key = key
+        self.out = out
+        self.hold = hold
+        self.clock = clock
+        self._down: float | None = None   # when the held key went down
+        self._fired = False               # long press already sent
+
+    def __call__(self, ev: KeyEvent) -> None:
+        now = self.clock()
+        if ev.key == self.key and ev.pressed:
+            if self._down is None:
+                self._down, self._fired = now, False
+            elif not self._fired and now - self._down >= self.hold:
+                self._fired = True        # repeated frame past the threshold
+                self.out(KeyEvent(self.key + "_long"))
+            return
+        if not ev.pressed and not ev.key:
+            # a release frame (no key code): ends the held key, if any
+            if self._down is None:
+                self.out(ev)
+                return
+            held, fired = now - self._down, self._fired
+            self._down, self._fired = None, False
+            if not fired:
+                self.out(KeyEvent(self.key + "_long" if held >= self.hold else self.key))
+            return
+        if self._down is not None and ev.pressed:
+            # another key while ours is "down": its release never came
+            if not self._fired:
+                self.out(KeyEvent(self.key))
+            self._down, self._fired = None, False
+        self.out(ev)
+
+
+class InputBridge:
+    """Holds the active backend and the inject sink.
+
+    long_key: tell short and long presses of this key apart (LongPress) before
+    the sink sees them; None = every key goes to the sink as it arrives.
+    """
+
+    def __init__(self, sink: Callable[[KeyEvent], None] = inject_xdotool,
+                 long_key: str | None = None):
         self.sink = sink
+        self.long_key = long_key
         self.backend: InputBackend | None = None
 
     def set_backend(self, backend: InputBackend) -> None:
         if self.backend:
             self.backend.stop()
         self.backend = backend
-        backend.start(self.sink)
+        # the sink is looked up per key, so tests can swap bridge.sink later
+        feed: Callable[[KeyEvent], None] = lambda ev: self.sink(ev)
+        if self.long_key:
+            feed = LongPress(self.long_key, feed)
+        backend.start(feed)
 
 
 # ---------------------------------------------------------------------------

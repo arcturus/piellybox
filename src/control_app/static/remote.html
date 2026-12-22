@@ -16,6 +16,10 @@
   #statebar a,#statebar button{flex:none;margin-left:auto;color:var(--acc);font-weight:600;font-size:12px;text-decoration:none;background:none;border:1px solid var(--acc);border-radius:8px;padding:4px 10px;white-space:nowrap}
   #statebar button{display:none;padding:7px 10px}
   #statebar button:active{background:#3a2e16}
+  /* the TV's page: PiellyBox menu <-> Jellyfin (epic #2) */
+  #tvbar{display:none;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--bg)}
+  #tvbar.show{display:flex}
+  #tvbtn{padding:10px 6px;font-size:14px;font-weight:600}
   #pad{flex:1;position:relative;background:#08090c;border-bottom:1px solid var(--line);touch-action:none;cursor:crosshair}
   #cursor{position:absolute;width:14px;height:14px;border-radius:50%;background:var(--acc);box-shadow:0 0 6px rgba(255,179,71,.8);transform:translate(-50%,-50%);pointer-events:none;left:50%;top:50%}
   #hint{position:absolute;bottom:8px;width:100%;text-align:center;font-size:11px;color:var(--mut);pointer-events:none}
@@ -73,6 +77,7 @@
 <header><b>PiellyBox Remote</b><span class="hr"><span id="conn">connecting…</span><button id="forget" type="button"
   title="forget every paired phone, this one included (e.g. one was lost)">Forget phones</button></span></header>
 <div id="statebar"><span>⚠ <span id="statetext"></span></span><a id="conf" href="#">Configure</a><button id="pbtn" type="button"></button></div>
+<div id="tvbar"><button id="tvbtn" type="button"></button></div>
 <div id="pad"><div id="cursor"></div><div id="hint">drag = move &nbsp;·&nbsp; tap/click = click &nbsp;·&nbsp; wheel/scroll = scroll</div></div>
 <div id="dpad">
   <div class="dgrid">
@@ -143,7 +148,7 @@ function connect(){
   ws.onmessage=(e)=>{ try{
     const m=JSON.parse(e.data);
     if(m.type==='pong') pongAt=Date.now();
-    else if('ok' in m) portalReply(m.ok);
+    else if('ok' in m){ portalReply(m.ok); tvReply(m.ok); }
   }catch(_){} };
 }
 
@@ -471,6 +476,31 @@ function renderBar(s){
     stx.textContent='PiellyBox isn\'t on a network yet — connect it to WiFi';
   }
   bar.style.display = (portalAct || s.state==='wifi_needed') ? 'flex' : 'none';
+  renderTv(s);
+}
+// The TV's page: from Jellyfin to the PiellyBox menu (status, network,
+// settings) and back. The box says in its state whether the menu is up.
+const tvbar=document.getElementById('tvbar'), tvbtn=document.getElementById('tvbtn');
+let tvAct=null, tvWait=0, tvFail=0;
+function renderTv(s){
+  // a sign-in page on the TV has its own button in the bar above
+  tvAct = portalAct ? null : (s.state==='ready' && s.menu_open ? 'jellyfin' : 'menu');
+  tvbar.classList.toggle('show', !!tvAct);
+  if(!tvAct) return;
+  tvbtn.textContent = Date.now()<tvFail ? 'Couldn\'t switch the TV — try again'
+    : tvAct==='jellyfin' ? '▶ Back to Jellyfin on the TV' : '⌂ PiellyBox menu on the TV';
+}
+tvbtn.onclick=()=>{
+  if(!tvAct) return;
+  flushTyper();
+  tvWait=Date.now()+4000; tvFail=0;
+  send({type:'kiosk',action:tvAct});
+};
+function tvReply(ok){
+  if(Date.now()>tvWait) return;
+  tvWait=0;
+  if(!ok) tvFail=Date.now()+6000;
+  pollState();
 }
 pbtn.onclick=()=>{
   if(!portalAct) return;
