@@ -318,7 +318,8 @@ def test_sudoers_has_no_wildcards_and_only_the_wrappers():
     text = _sudoers()
     assert "*" not in text
     assert "/usr/bin/tailscale" not in text
-    cmds = [ln.strip().rstrip(" ,\\") for ln in text.splitlines()[2:]]
+    assert text.splitlines()[0] == "piellybox ALL=(root) NOPASSWD: \\"
+    cmds = [ln.strip().rstrip(" ,\\") for ln in text.splitlines()[1:]]
     assert cmds == [
         "/usr/bin/systemctl start piellybox-hostapd.service",
         "/usr/bin/systemctl stop piellybox-hostapd.service",
@@ -328,20 +329,49 @@ def test_sudoers_has_no_wildcards_and_only_the_wrappers():
         "/usr/local/lib/piellybox/piellybox-nm",
         "/usr/local/lib/piellybox/piellybox-ts",
     ]
-    assert text.splitlines()[0] == "Defaults:piellybox !log_allowed, !log_input, !log_output"
 
 
-def test_sudoers_passes_visudo(tmp_path):
+def _log_defaults() -> str:
+    src = (ROOT / "scripts/install.sh").read_text()
+    m = re.search(r"^SUDOERS_LOG_DEFAULTS='([^']*)'$", src, re.M)
+    assert m
+    return m.group(1)
+
+
+def test_sudoers_log_defaults_are_optional_in_install_sh():
+    """The !log_allowed line is defence in depth: install.sh adds it only when
+    visudo accepts it (sudo-rs, e.g. GitHub's Ubuntu runners, rejects it), and
+    must never abort the install over it."""
+    src = (ROOT / "scripts/install.sh").read_text()
+    assert _log_defaults() == "Defaults:piellybox !log_allowed, !log_input, !log_output"
+    assert "log_allowed" not in _sudoers()       # not in the mandatory part
+    assert 'if visudo -cf "$SUDOERS_TRY"' in src  # tried, with a fallback
+
+
+def _visudo_check(tmp_path, text):
     visudo = shutil.which("visudo") or (os.path.exists("/usr/sbin/visudo") and "/usr/sbin/visudo")
     if not visudo:
         pytest.skip("visudo not installed")
     f = tmp_path / "sudoers"
-    f.write_text(_sudoers())
+    f.write_text(text)
     p = subprocess.run([visudo, "-cf", str(f)], capture_output=True, text=True)
     out = p.stdout + p.stderr
     if p.returncode != 0 and "ermission denied" in out and str(f) not in out:
         pytest.skip(f"visudo cannot run unprivileged here: {out.strip()}")
-    assert p.returncode == 0, out
+    return p.returncode, out
+
+
+def test_sudoers_passes_visudo(tmp_path):
+    # the rules that are always installed must pass any visudo
+    rc, out = _visudo_check(tmp_path, _sudoers())
+    assert rc == 0, out
+
+
+def test_sudoers_with_log_defaults_passes_or_is_rejected_for_that_setting(tmp_path):
+    # with the optional line: classic sudo accepts it; a sudo that doesn't know
+    # the setting may reject it — that is the fallback install.sh handles
+    rc, out = _visudo_check(tmp_path, _log_defaults() + "\n" + _sudoers())
+    assert rc == 0 or "log_allowed" in out, out
 
 
 def test_install_puts_the_wrappers_root_owned_outside_the_app_dir():

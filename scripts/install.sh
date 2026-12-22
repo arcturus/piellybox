@@ -158,11 +158,9 @@ install -m 755 -o root -g root "$SRC/scripts/lib/piellybox-ts.sh" "$WRAPPERS/pie
 log "Sudoers for piellybox (only the commands the app runs)…"
 # Exact command lines and the two wrappers, no nmcli/tailscale wildcards. The
 # wrappers take arguments (sudo passes any), and refuse everything but their
-# own few operations. !log_allowed (sudo >= 1.8.29): allowed commands are not
-# logged — no secret is on a command line any more, this is defence in depth.
+# own few operations.
 SUDOERS_TMP="$(mktemp)"
 cat > "$SUDOERS_TMP" <<'EOF'
-Defaults:piellybox !log_allowed, !log_input, !log_output
 piellybox ALL=(root) NOPASSWD: \
   /usr/bin/systemctl start piellybox-hostapd.service, \
   /usr/bin/systemctl stop piellybox-hostapd.service, \
@@ -172,6 +170,19 @@ piellybox ALL=(root) NOPASSWD: \
   /usr/local/lib/piellybox/piellybox-nm, \
   /usr/local/lib/piellybox/piellybox-ts
 EOF
+# Defence in depth: don't log the app's allowed commands (no secret is on a
+# command line any more). Classic sudo >= 1.8.29 knows these settings; others
+# (sudo-rs, e.g. on newer Ubuntu) reject them, and a rejected line must not
+# break the install — keep it only if visudo accepts it.
+SUDOERS_LOG_DEFAULTS='Defaults:piellybox !log_allowed, !log_input, !log_output'
+SUDOERS_TRY="$(mktemp)"
+{ printf '%s\n' "$SUDOERS_LOG_DEFAULTS"; cat "$SUDOERS_TMP"; } > "$SUDOERS_TRY"
+if visudo -cf "$SUDOERS_TRY" >/dev/null 2>&1; then
+  mv "$SUDOERS_TRY" "$SUDOERS_TMP"
+else
+  rm -f "$SUDOERS_TRY"
+  log "  this sudo has no log_allowed setting: its log keeps the app's commands (they carry no secrets)"
+fi
 visudo -cf "$SUDOERS_TMP" >/dev/null || die "generated sudoers file is invalid"
 install -m 440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/piellybox
 rm -f "$SUDOERS_TMP"
