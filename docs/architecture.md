@@ -553,9 +553,9 @@ upgrade (HTTP 403).
 |---|---|
 | `GET /`, `/pair`, `/remote` (pages), `GET /health`, `/dev/*` (dev app only) | anyone |
 | `GET /api/auth/status`, `POST /api/auth/pair`, `POST /api/auth/show-code` | anyone, same-site only |
-| `GET /api/auth/code`, `GET /api/qr/pair`, `POST /api/auth/forget`, `GET /api/qr/hotspot` | the kiosk only (403 otherwise) |
+| `GET /api/auth/code`, `POST /api/auth/code` (fresh code, ends a lockout), `GET /api/qr/pair`, `GET /api/qr/hotspot` | the kiosk only (403 otherwise) |
 | `GET /api/state` | kiosk, paired device, or a local program |
-| everything else: `GET/PUT /api/config`, `POST /api/pair`, `POST /api/ap`, `GET /api/scan`, `GET /api/qr`, `POST /api/portal/*`, unknown paths (`/docs`, `/openapi.json`) | kiosk or paired device (401 otherwise; 403 from another site) |
+| everything else: `POST /api/auth/forget`, `GET/PUT /api/config`, `POST /api/pair`, `POST /api/ap`, `GET /api/scan`, `GET /api/qr`, `POST /api/portal/*`, unknown paths (`/docs`, `/openapi.json`) | kiosk or paired device (401 otherwise; 403 from another site) |
 | `WS /ws`, `WS /ws-remote` | kiosk or paired device; otherwise accepted and closed at once with code **4401** (from another site: refused, HTTP 403) |
 
 `GET /api/config` still gives `ap_passphrase` only to the kiosk, and never
@@ -580,8 +580,17 @@ many addresses): 5 wrong codes in a row (`MAX_FAILS`) void the code on the
 TV and refuse every code (HTTP 429, `Retry-After`) for 60 s, doubling with
 each further lockout up to an hour, until a phone pairs successfully. That
 bounds a guesser to about 5 tries an hour against a fresh 1-in-a-million
-code each time. The flip side: someone on the network can keep pairing
-locked; restarting the control app clears it.
+code each time. The flip side: someone on the network (another guest, or a
+web page on a LAN phone using DNS rebinding) can keep pairing locked. So
+someone at the TV ends a lockout: the TV page sends `POST /api/auth/code`
+(kiosk only; `Pairing.reset`) when *Pair a phone* is pressed with the TV
+remote and when the hotspot or captive-portal screen comes up, which clears
+the lockout and the wrong-code counts and makes a new code. A phone's
+*Show it* request (below) only opens the panel and never resets anything.
+Each reset gives a guesser at most 5 more tries against a new code, and
+needs someone (or a state change) at the TV. Restarting the control app
+also clears it. There is no per-address limit: on a shared network an
+attacker can use several addresses, so it would not stop the lockout.
 
 **Asking for the code from a phone.** A phone that is not paired can press
 *No code on the TV? Show it* (`POST /api/auth/show-code`, once per 10 s for
@@ -603,9 +612,14 @@ survive reboots. The file is re-read whenever it changes on disk, so a
 revocation from the command line counts on the next request. A file that
 cannot be read pairs nobody.
 
-**Forget paired phones.** The TV's status screen (*Forget paired phones*,
-`POST /api/auth/forget`, kiosk only) and `sudo piellybox-config
-forget-phones` empty the token file. The app also closes every WebSocket a
+**Forget paired phones.** `POST /api/auth/forget` (kiosk or paired device),
+from the TV's status screen (*Forget paired phones*) or from *Forget phones*
+on any paired phone's remote page, and `sudo piellybox-config forget-phones`
+empty the token file, the calling phone's token too. The TV's button is
+only on its status screen (`ts_connecting`); once the kiosk is on Jellyfin
+there is no way back to it (see README), so a lost phone is revoked from
+another paired phone or over SSH. Letting a paired phone forget phones
+grants nothing new: it can already do everything the TV can. The app also closes every WebSocket a
 token opened (code 4401); the CLI restarts the control app, which drops them
 too. A socket's token is checked again on every message it sends.
 
@@ -622,10 +636,10 @@ and again if the box gets another address from DHCP.
 network in clear, so anyone who can watch the WiFi traffic (an open hotel
 network, a shared WPA2 passphrase) can copy a token. Pairing is
 all-or-nothing: a paired phone can do everything the TV page can except see
-the hotspot passphrase, show the code and forget phones. With pairing off, a
-page on another site that re-points its own name at the box (DNS rebinding)
-is not stopped by the same-site rule. The lockout above can be used to keep
-pairing blocked.
+the hotspot passphrase, show the code or clear a pairing lockout. With
+pairing off, a page on another site that re-points its own name at the box
+(DNS rebinding) is not stopped by the same-site rule. The lockout above can
+be used to block pairing until someone at the TV presses *Pair a phone*.
 
 **Chromium's DevTools port.** The kiosk drives its page through CDP on port
 9222 (`--remote-debugging-port=9222` in `scripts/kiosk-session.sh`, with no

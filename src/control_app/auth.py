@@ -6,6 +6,9 @@ Two pieces, both small and free of FastAPI so they can be unit-tested alone:
   also carried in the QR codes the TV shows). A phone that presents it gets a
   device token. Failed attempts are rate limited for everyone (not per
   address: a stranger can use many), with a lockout that doubles each time.
+  Someone at the TV clears a lockout (`reset`): pressing *Pair a phone* with
+  the TV remote, or the hotspot / sign-in screen coming up, so a stranger
+  who keeps sending wrong codes cannot keep pairing shut for good.
 - `TokenStore`: the long-lived device tokens, kept as SHA-256 hashes in a JSON
   file next to config.yaml (mode 600, owned like the config directory), so
   they survive reboots and a copy of the file does not give working tokens.
@@ -86,6 +89,18 @@ class Pairing:
             if renewed:
                 self._changed("expired")
         return self.code, self.expires - now
+
+    def reset(self) -> tuple[str, float]:
+        """Someone at the TV wants to pair a phone now: end any lockout,
+        forget the wrong-code counts and show a new code. Only the TV's own
+        page may ask for this (app.py), never a phone: a phone could
+        otherwise undo the limiter it is meant to be held by."""
+        if self.retry_after() or self.lockouts or self.fails:
+            log.info("pairing: lockout cleared from the TV")
+        self.fails = self.lockouts = 0
+        self.locked_until = 0.0
+        self.code = None
+        return self.current()
 
     def retry_after(self) -> int:
         """Seconds until codes are accepted again (0 = now)."""

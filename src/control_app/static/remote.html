@@ -65,10 +65,13 @@
   #pairgo{flex:none;background:var(--acc);color:#1a1208;border-color:var(--acc);font-weight:700}
   #pairshow{flex:none}
   #pairst{min-height:20px;font-size:14px;color:var(--mut)} #pairst.bad{color:var(--bad)} #pairst.ok{color:var(--ok)}
+  header .hr{display:flex;gap:10px;align-items:center}
+  #forget{flex:none;font-size:12px;padding:4px 8px;border-radius:8px;color:var(--mut)}
 </style>
 </head>
 <body>
-<header><b>PiellyBox Remote</b><span id="conn">connecting…</span></header>
+<header><b>PiellyBox Remote</b><span class="hr"><span id="conn">connecting…</span><button id="forget" type="button"
+  title="forget every paired phone, this one included (e.g. one was lost)">Forget phones</button></span></header>
 <div id="statebar"><span>⚠ <span id="statetext"></span></span><a id="conf" href="#">Configure</a><button id="pbtn" type="button"></button></div>
 <div id="pad"><div id="cursor"></div><div id="hint">drag = move &nbsp;·&nbsp; tap/click = click &nbsp;·&nbsp; wheel/scroll = scroll</div></div>
 <div id="dpad">
@@ -188,6 +191,18 @@ document.getElementById('pairshow').onclick=async()=>{
     pairSay(j.ok?'The code is on the TV now.':(j.error||'Could not show the code.'), j.ok?'ok':'bad');
   }catch(e){ pairSay('Could not reach the box.','bad'); }
 };
+// Forget every paired phone, this one included: how a lost or stolen phone
+// is revoked while the TV shows Jellyfin (the TV's own button is only on its
+// status screen). Each phone then pairs again with a new code from the TV.
+document.getElementById('forget').onclick=async()=>{
+  if(!confirm('Forget every paired phone, including this one? Each phone then has to pair again with a code shown on the TV.')) return;
+  try{
+    const r=await fetch(API+'/api/auth/forget',{method:'POST'});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||!j.ok){ alert('The box did not forget the phones ('+(j.error||r.status)+').'); return; }
+    showPair('The box forgot every paired phone ('+(j.forgotten||0)+'), this one included. To use it again, type the code shown on the TV.');
+  }catch(e){ alert('Could not reach the box.'); }
+};
 async function start(){
   const fromQr=codeFromHash();
   let st=null;
@@ -195,6 +210,8 @@ async function start(){
     const r=await fetch(API+'/api/auth/status',{cache:'no-store'});
     if(r.ok) st=await r.json();
   }catch(_){ /* box unreachable: the socket's badge says so */ }
+  // pairing turned off (require_pairing: false): nothing to forget
+  if(st && !st.required) document.getElementById('forget').style.display='none';
   if(st && st.required && !st.paired){
     if(fromQr){ await tryPair(fromQr); return; }
     showPair();

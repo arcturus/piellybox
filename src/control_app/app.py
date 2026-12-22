@@ -773,9 +773,11 @@ def _authorized(conn: HTTPConnection) -> bool:
 _OPEN_PATHS = {"/", "/pair", "/remote", "/health", "/favicon.ico"}
 # API routes for phones that are not paired yet (still same-origin only)
 _PAIRING_API = {"/api/auth/status", "/api/auth/pair", "/api/auth/show-code"}
-# API routes only the TV's own page may use (they show or reset pairing, or
-# hold the hotspot passphrase)
-_KIOSK_API = {"/api/auth/code", "/api/auth/forget", "/api/qr/pair", "/api/qr/hotspot"}
+# API routes only the TV's own page may use (they show the code, clear a
+# pairing lockout, or hold the hotspot passphrase). /api/auth/forget is not
+# here: a paired phone may forget every paired phone too (itself included),
+# so a lost phone can be revoked while the TV shows Jellyfin.
+_KIOSK_API = {"/api/auth/code", "/api/qr/pair", "/api/qr/hotspot"}
 
 
 def _deny(conn: HTTPConnection) -> Response | None:
@@ -1173,8 +1175,11 @@ async def api_qr_hotspot(request: Request) -> Response:
 #   POST /api/auth/pair       anyone: {code} -> token cookie (rate limited)
 #   POST /api/auth/show-code  anyone: put the code on the TV (rate limited)
 #   GET  /api/auth/code       TV only: the code, how long it lives
+#   POST /api/auth/code       TV only: someone at the TV pressed *Pair a phone*
+#                             (or the hotspot / sign-in screen came up): end
+#                             any lockout, new code
 #   GET  /api/qr/pair         TV only: QR of the setup page / remote + code
-#   POST /api/auth/forget     TV only: forget every paired phone
+#   POST /api/auth/forget     TV or a paired phone: forget every paired phone
 # The code travels in the QR's #fragment, which browsers never send to the
 # server: it does not end up in any access log.
 # ---------------------------------------------------------------------------
@@ -1217,7 +1222,22 @@ async def api_auth_pair(p: CodePayload, request: Request) -> JSONResponse:
 
 @app.get("/api/auth/code")
 async def api_auth_code() -> dict:
-    code, left = pairing.current()
+    return _code_info(*pairing.current())
+
+
+@app.post("/api/auth/code")
+async def api_auth_code_fresh() -> dict:
+    """The TV asks for a fresh code because someone there wants to pair.
+
+    Clears a lockout too: wrong codes from the LAN (another guest, a page
+    using DNS rebinding) could otherwise keep pairing refused, and at a new
+    network the phone must pair again before it can sign in to a captive
+    portal. Kiosk only (_KIOSK_API): a phone's show-code request never gets
+    here, so the limiter still holds whoever is guessing."""
+    return _code_info(*pairing.reset())
+
+
+def _code_info(code: str, left: float) -> dict:
     return {"code": code, "expires_in": int(left), "retry_after": pairing.retry_after(),
             "required": cfg.require_pairing, "paired": auth_store.count(),
             "remote_url": _remote_url(), "pair_url": wifi.qr_payload()}

@@ -212,6 +212,21 @@ def test_wrong_codes_lock_everyone_out_with_a_growing_wait():
     assert p.lockouts == 0 and p.fails == 0
 
 
+def test_reset_ends_a_lockout_and_issues_a_new_code():
+    clk = Clock()
+    p = auth.Pairing(clock=clk)
+    old = p.current()[0]
+    for _ in range(4 * auth.MAX_FAILS):        # four lockouts, an hour-long wait
+        for _ in range(auth.MAX_FAILS):
+            p.attempt("x")
+        clk.t += 1
+    assert p.retry_after() > 0 and p.attempt(old) == "locked"
+    code, left = p.reset()
+    assert p.retry_after() == 0 and left == auth.CODE_TTL
+    assert p.lockouts == 0 and p.fails == 0
+    assert p.attempt(code) == "ok"
+
+
 def test_lockout_is_capped():
     clk = Clock()
     p = auth.Pairing(clock=clk)
@@ -516,14 +531,28 @@ def test_forget_from_the_tv_closes_paired_sockets(A):
     assert call(A, "GET", "/api/state", None, "", PHONE_IP, phone(tok))[0] == 401
 
 
-def test_only_the_tv_can_forget_phones(A):
+def test_strangers_cannot_forget_phones(A):
     tok = A.auth_store.issue()
-    for host, h in ((PHONE_IP, phone(tok, method="POST")),
-                    (KIOSK_IP, {"Host": "127.0.0.1:8080"}),               # local program
-                    (KIOSK_IP, {"Host": "127.0.0.1:8080", "Origin": "http://hotel.test"})):
+    for host, h, want in (
+            (PHONE_IP, phone(method="POST"), 401),                       # not paired
+            (PHONE_IP, phone("bogus", method="POST"), 401),
+            (KIOSK_IP, {"Host": "127.0.0.1:8080"}, 401),                 # local program
+            (KIOSK_IP, {"Host": "127.0.0.1:8080", "Origin": "http://hotel.test"}, 403),
+            (PHONE_IP, phone(tok, method="POST", Origin="http://evil.test"), 403)):
         assert asgi_http(A.app, "POST", "/api/auth/forget", host=host,
-                         headers=h)[0] == 403
+                         headers=h)[0] == want
     assert A.auth_store.valid(tok)
+
+
+def test_a_paired_phone_can_forget_every_phone_itself_included(A):
+    # the TV's button is only on its status screen; in normal use the TV
+    # shows Jellyfin, so a lost phone is revoked from another paired phone
+    lost, mine = A.auth_store.issue("lost"), A.auth_store.issue("mine")
+    status, _, raw = asgi_http(A.app, "POST", "/api/auth/forget",
+                               headers=phone(mine, method="POST"))
+    assert status == 200 and json.loads(raw) == {"ok": True, "forgotten": 2}
+    assert not A.auth_store.valid(lost) and not A.auth_store.valid(mine)
+    assert call(A, "GET", "/api/state", None, "", PHONE_IP, phone(mine))[0] == 401
 
 
 # -- pairing over HTTP --------------------------------------------------------------
@@ -576,6 +605,53 @@ def test_wrong_codes_are_rate_limited(A):
     status, headers, raw = pair(A, code)
     assert status == 429 and int(dict(headers)["retry-after"]) > 0
     assert json.loads(raw)["retry_after"] > 0
+
+
+def test_tv_clears_a_lockout_with_a_fresh_code(A):
+    # wrong codes from the LAN lock pairing; someone at the TV pressing
+    # *Pair a phone* (POST /api/auth/code) ends it and the new code works
+    code = A.pairing.current()[0]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(3):                         # several lockouts in a row
+        A.pairing.locked_until = 0.0           # (the previous one ran out)
+        for _ in range(auth.MAX_FAILS):
+            pair(A, wrong)
+    assert A.pairing.lockouts == 3 and pair(A, code)[0] == 429
+    status, _, raw = asgi_http(A.app, "POST", "/api/auth/code", host=KIOSK_IP,
+                               headers=kiosk_post())
+    j = json.loads(raw)
+    assert status == 200 and j["retry_after"] == 0 and j["code"] != code
+    assert A.pairing.lockouts == 0 and A.pairing.fails == 0
+    assert pair(A, j["code"])[0] == 200
+
+
+def test_tv_reset_does_not_count_old_fails(A):
+    code = A.pairing.current()[0]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(auth.MAX_FAILS - 1):
+        pair(A, wrong)
+    asgi_http(A.app, "POST", "/api/auth/code", host=KIOSK_IP, headers=kiosk_post())
+    pair(A, wrong)                              # one more: no lockout yet
+    assert A.pairing.retry_after() == 0 and A.pairing.fails == 1
+
+
+def test_only_the_tv_can_clear_a_lockout(A):
+    code = A.pairing.current()[0]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(auth.MAX_FAILS):
+        pair(A, wrong)
+    tok = A.auth_store.issue()
+    for host, h in ((PHONE_IP, phone(method="POST")),
+                    (PHONE_IP, phone(tok, method="POST")),              # even paired
+                    (KIOSK_IP, {"Host": "127.0.0.1:8080"}),             # local program
+                    (KIOSK_IP, {"Host": "127.0.0.1:8080", "Origin": "http://hotel.test"}),
+                    (KIOSK_IP, {"Host": "rebound.test:8080",            # DNS rebinding
+                                "Origin": "http://rebound.test:8080"})):
+        assert asgi_http(A.app, "POST", "/api/auth/code", host=host,
+                         headers=h)[0] == 403
+    # nor does a phone's "show the code on the TV" request
+    asgi_http(A.app, "POST", "/api/auth/show-code", headers=phone(method="POST"))
+    assert A.pairing.retry_after() > 0 and A.pairing.lockouts == 1
 
 
 def test_pairing_from_another_site_is_refused(A):

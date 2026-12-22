@@ -26,9 +26,12 @@ linked issues.
   traffic (an open WiFi, or anyone with the network's WPA2 passphrase) can
   copy a token and drive the box; a paired device can do everything the TV
   can except see the hotspot passphrase; tokens are revoked all at once
-  (`sudo piellybox-config forget-phones`, or the TV's status screen), not one
-  by one; wrong codes lock pairing for everyone, so someone on the network
-  can keep pairing blocked; and `require_pairing: false` in the config file
+  (`sudo piellybox-config forget-phones`, *Forget phones* on any paired
+  phone's remote page, or the TV's status screen), not one by one; wrong
+  codes lock pairing for everyone, so someone on the network can block
+  pairing until someone at the TV presses *Pair a phone* (or the hotspot or
+  sign-in screen comes up), which ends the lockout; and
+  `require_pairing: false` in the config file
   (`sudo piellybox-config pairing off`) brings back the open behaviour of
   earlier versions, where anyone on the network (WiFi, hotspot, tailnet)
   could drive the box. The kiosk's Chromium shows pages PiellyBox does not

@@ -210,6 +210,8 @@ def test_tv_shows_the_code_and_a_new_one_once_used(A, chrome, server):
         async with Cdp(chrome) as c:
             # the kiosk: http://127.0.0.1:<app port>/, no token
             await open_page(c, f"http://127.0.0.1:{server}/")
+            # the hotspot screen asks for a fresh code when it comes up
+            await until(c, "document.querySelector('#pairing [data-code]').textContent.length===7")
             first = A.pairing.current()[0]
             want = f"{first[:3]} {first[3:]}"
             await until(c, f"document.querySelector('#pairing [data-code]').textContent==={want!r}")
@@ -233,4 +235,78 @@ def test_tv_page_opened_on_an_unpaired_device_says_what_it_is(A, chrome, server)
         async with Cdp(chrome) as c:
             await open_page(c, f"http://phone.test:{server}/")
             await until(c, "document.getElementById('splash-msg').textContent.includes('/remote')")
+    asyncio.run(run())
+
+
+def _lock_pairing(A):
+    code = A.pairing.current()[0]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(3):                       # an attacker on the LAN, again and again
+        A.pairing.locked_until = 0.0
+        for _ in range(5):
+            A.pairing.attempt(wrong)
+    assert A.pairing.retry_after() > 0
+
+
+def test_tv_hotspot_screen_clears_a_pairing_lockout(A, chrome, server):
+    A.sm.cur = S.MachineState(state=S.State.WIFI_NEEDED, ap_on=True)
+    _lock_pairing(A)
+
+    async def run():
+        async with Cdp(chrome) as c:
+            await open_page(c, f"http://127.0.0.1:{server}/")
+            await until(c, "/^[0-9]{3} [0-9]{3}$/.test("
+                           "document.querySelector('#pairing [data-code]').textContent)")
+    asyncio.run(run())
+    assert A.pairing.retry_after() == 0 and A.pairing.lockouts == 0
+
+
+def test_tv_pair_a_phone_button_clears_a_pairing_lockout(A, chrome, server):
+    A.sm.cur = S.MachineState(state=S.State.TS_CONNECTING, ssid="Hotel")
+    _lock_pairing(A)
+
+    async def run():
+        async with Cdp(chrome) as c:
+            await open_page(c, f"http://127.0.0.1:{server}/")
+            await until(c, "document.getElementById('status').classList.contains('active')")
+            # a phone asking for the code does not clear it ...
+            await c.js("onPair({show:5}); true")
+            await until(c, "/wait/.test(document.querySelector('#pp-note').parentNode"
+                           ".querySelector('[data-code]').textContent)")
+            assert A.pairing.retry_after() > 0
+            await c.js("closePairPanel(); true")
+            # ... someone at the TV pressing *Pair a phone* does
+            await c.js("document.querySelector('[data-act=pairphone]').click(); true")
+            await until(c, "/^[0-9]{3} [0-9]{3}$/.test(document.querySelector('#pp-note')"
+                           ".parentNode.querySelector('[data-code]').textContent)")
+    asyncio.run(run())
+    assert A.pairing.retry_after() == 0
+    code = A.pairing.current()[0]
+    assert A.pairing.attempt(code) == "ok"
+
+
+def test_remote_forgets_every_paired_phone_itself_included(A, chrome, server):
+    other = A.auth_store.issue("lost phone")
+
+    async def run():
+        async with Cdp(chrome) as c:
+            code = A.pairing.current()[0]
+            await open_page(c, f"http://phone.test:{server}/remote#code={code}")
+            await until(c, "conn.textContent==='● live'")
+            assert A.auth_store.count() == 2
+            await c.js("window.confirm=()=>true; document.getElementById('forget').click(); true")
+            await until(c, "pairbox.classList.contains('open')")
+            assert "forgot every paired phone" in await c.js("pairwhy.textContent")
+    asyncio.run(run())
+    assert A.auth_store.count() == 0 and not A.auth_store.valid(other)
+
+
+def test_remote_hides_forget_when_pairing_is_off(A, chrome, server):
+    A.cfg.require_pairing = False
+
+    async def run():
+        async with Cdp(chrome) as c:
+            await open_page(c, f"http://phone.test:{server}/remote")
+            await until(c, "conn.textContent==='● live'")
+            assert await c.js("document.getElementById('forget').style.display") == "none"
     asyncio.run(run())

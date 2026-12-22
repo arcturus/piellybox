@@ -362,7 +362,7 @@ async function doAct(a){
     }
   }
   else if(a==='diag'){ alert(diagText()); }
-  else if(a==='pairphone'){ openPairPanel(0); }
+  else if(a==='pairphone'){ openPairPanel(0, true); }   // someone at the TV: clears a lockout
   else if(a==='forget'){
     if(!confirm('Forget every paired phone? Each one has to pair again with a new code from this screen.')) return;
     try{
@@ -377,16 +377,22 @@ async function doAct(a){
 // after '#'). Each code works once and for a few minutes: the server says
 // when it was used or replaced ({pair:{changed}}), and the TV fetches the new
 // one. A phone that asks for the code makes the panel open ({pair:{show}}).
+// fresh=true (POST) is only sent when someone at the TV asked for pairing
+// (*Pair a phone*) or the hotspot / sign-in screen came up: it also ends a
+// lockout that wrong codes from the LAN caused. A phone's show-code request
+// never sends it, so whoever guesses stays held by the limiter.
 const fmtCode=c=>c?c.slice(0,3)+' '+c.slice(3):'';
 let _codeT=0, _panelT=0;
 function codeShown(){
   return pairPanelOpen() || (state && state.ap_on) || onPortal();
 }
-async function refreshCode(){
+async function refreshCode(fresh){
   clearTimeout(_codeT);
   if(!codeShown()) return;
   let c;
-  try{ c=await (await fetch('/api/auth/code',{cache:'no-store'})).json(); }catch(e){ return; }
+  try{
+    c=await (await fetch('/api/auth/code',fresh?{method:'POST'}:{cache:'no-store'})).json();
+  }catch(e){ return; }
   document.querySelectorAll('[data-code]').forEach(el=>{
     el.textContent=c.retry_after?'wait '+c.retry_after+' s':fmtCode(c.code);
   });
@@ -402,11 +408,11 @@ async function refreshCode(){
   _codeT=setTimeout(refreshCode, Math.max(2, (c.retry_after||c.expires_in||60)+1)*1000);
 }
 function pairPanelOpen(){ return $('#pairpanel').classList.contains('show'); }
-function openPairPanel(secs){
+function openPairPanel(secs, fresh){
   $('#pairpanel').classList.add('show');
   clearTimeout(_panelT);
   if(secs) _panelT=setTimeout(closePairPanel, secs*1000);
-  refreshCode();
+  refreshCode(fresh);
 }
 function closePairPanel(){ clearTimeout(_panelT); $('#pairpanel').classList.remove('show'); }
 function onPair(p){
@@ -541,7 +547,7 @@ async function showPairing(){
     $('#pair-pass-lbl').textContent=c.ap_open?'No password (open network)':'Password';
     $('#pair-pass').textContent=pass;
     $('#pair-join-qr').src='/api/qr/hotspot?t='+Date.now();
-    refreshCode();   // code 2 carries the pairing code: scanning it pairs the phone
+    refreshCode(true);   // code 2 carries the pairing code: scanning it pairs the phone
   }catch(e){}
 }
 
@@ -558,7 +564,7 @@ async function showPortal(){
     if(!c.remote_url) return;
     $('#portal-url').textContent=c.remote_url.replace(/^https?:\/\//,'');
     box.classList.add('show');
-    refreshCode();   // the QR opens the remote with the pairing code in it
+    refreshCode(true);   // the QR opens the remote with the pairing code in it
   }catch(e){}
 }
 

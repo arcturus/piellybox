@@ -489,15 +489,22 @@ code shown on the TV. Where the TV shows it:
 
 A code works once and for 5 minutes; the TV shows the next one by itself.
 After 5 wrong codes in a row, codes are refused for a minute (longer if it
-happens again). The phone then stays paired, also after the box reboots —
+happens again, up to an hour). Someone at the TV ends that wait: press
+**Pair a phone** with the TV remote, or let the hotspot or "This WiFi needs
+sign-in" screen come up again — the TV then shows a new code that works at
+once (*Show it* on a phone does not end the wait). Once paired, the phone
+stays paired, also after the box reboots —
 but per address: a phone paired on the setup hotspot (`192.168.4.1`) pairs
 again at the box's address on your WiFi, and again if that address changes.
 If the box forgets the phone (below), the page says so and asks for a new
 code.
 
-**Forgetting paired phones:** *Forget paired phones* on the TV's status
-screen, or `sudo piellybox-config forget-phones` over SSH. Every phone must
-pair again; open remotes are cut off at once.
+**Forgetting paired phones** (for example, one was lost): **Forget phones**
+at the top of the remote page on any paired phone, *Forget paired phones* on
+the TV's status screen, or `sudo piellybox-config forget-phones` over SSH.
+Every phone must pair again, the one you used too; open remotes are cut off
+at once. The TV's button is only on its status screen, which shows while the
+box connects to home: once the TV is on Jellyfin, use a phone or SSH.
 
 - **Touchpad** — drag to move the cursor (an orange dot on the TV shows exactly
   where you're pointing), tap to click, mouse wheel or the *Scroll* button for
@@ -565,7 +572,7 @@ yet tried on a real phone or Pi: so far in desktop and headless Chrome only.
 | Signed in, but then "Can't reach home" | The network probably blocks VPNs, so Tailscale cannot connect — not supported. Check from a phone on the same WiFi whether Tailscale works there. |
 | "Could not open the sign-in page on this screen" | The control app could not reach the kiosk browser (DevTools connection on port 9222). `sudo systemctl restart piellybox-kiosk`, then try again. |
 | Phone remote asks for a code | The phone is not paired at this address (new phone, the box's address changed, or the phones were forgotten). Type the code on the TV, or tap *No code on the TV? Show it*. |
-| "Too many wrong codes" | Wait the time shown (a minute at first, longer after repeated mistakes); a successful pairing resets it, and so does `sudo systemctl restart piellybox-control`. |
+| "Too many wrong codes" | Press **Pair a phone** on the TV's status screen (or wait for the hotspot / sign-in screen) and type the new code; or wait the time shown (a minute at first, up to an hour). A successful pairing resets it, and so does `sudo systemctl restart piellybox-control`. |
 | *Show it* says the TV shows another page | A hotel sign-in page is on the TV: press Home on the TV remote, then try again. |
 | Sign-in page is on the TV and you want out | **Home** on the TV remote, or *Back to PiellyBox* on the phone remote. |
 | Forget a saved network | Remove its entry under `known_networks:` in `/etc/piellybox/config.yaml`, delete its NetworkManager profile (`sudo nmcli connection delete id <name>` — the watchdog reconnects saved profiles; `nmcli connection show` lists them, and a network set up in Raspberry Pi Imager is called `preconfigured`), restart the control service. |
