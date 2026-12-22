@@ -326,11 +326,54 @@ class InputBackend(Protocol):
 
 The control app runs as the unprivileged `piellybox` user. The commands that
 change network state go through `sudo -n`, and `/etc/sudoers.d/piellybox`
-(written by `install.sh`) allows only those: `systemctl start|stop` of the two
-hotspot units, `nmcli radio wifi on`, `nmcli connection up id …`,
-`nmcli connection delete id …`, `nmcli connection add save no …` (in-memory
-profiles only), `nmcli device wifi connect …`, `tailscale up …` and
-`tailscale down`.
+(written by `install.sh`) allows only these, with no wildcards:
+`systemctl start|stop` of the two hotspot units, `nmcli radio wifi on`, and
+two small root-owned wrapper scripts that `install.sh` installs in
+`/usr/local/lib/piellybox/` (outside `/opt/piellybox`, which the `piellybox`
+user owns):
+
+- `piellybox-nm` (`scripts/lib/piellybox-nm.sh`): `up NAME` and
+  `delete NAME` (WiFi profiles only: `nmcli connection up|delete id NAME`),
+  and `connect save|nosave open|wpa-psk|sae SSID`, which creates a WiFi
+  profile named after the SSID (`nmcli connection add [save no] type wifi
+  con-name SSID ssid SSID [wifi-sec.key-mgmt …]`), brings it up
+  (`nmcli -w 50 connection up uuid … [passwd-file F]`) and deletes it again if
+  that fails.
+- `piellybox-ts` (`scripts/lib/piellybox-ts.sh`): `up HOSTNAME` runs exactly
+  `tailscale up --auth-key=file:F --hostname=HOSTNAME --accept-routes=false`;
+  `down` runs `tailscale down`.
+
+The wrappers check every argument: exact argument counts, fixed keywords,
+names that are data and never options (an SSID or profile name starting with
+`-` is refused, as are control characters and SSIDs over 32 bytes), a host
+name of letters, digits, `.`, `_` and `-`. Anything else exits 2 without
+running anything. As root they use a fixed `PATH`.
+
+**Secrets never go on a command line.** The app writes the WiFi password or
+the Tailscale auth key to the wrapper's standard input; the wrapper puts it
+in a mode-600 file in `/run/piellybox/secrets` (root only, mode 700) for
+nmcli's `passwd-file` (one line, `802-11-wireless-security.psk:<password>`)
+or tailscale's `--auth-key=file:`, and removes the file when the command
+returns. So neither sudo's log nor a process list shows them. As defence in
+depth the sudoers file also has `Defaults:piellybox !log_allowed, !log_input,
+!log_output` (sudo ≥ 1.8.29; bookworm and trixie ship 1.9.x): allowed
+commands of the `piellybox` user are not logged at all. What this assumes and
+has not been checked on a Pi yet: that NetworkManager stores a password
+given through `passwd-file` with the profile (system-owned secret, so a saved
+network still joins after a reboot), and the whole flow on real hardware.
+
+**The narrow sudo rules do not stop `piellybox` from becoming root.**
+`install.sh` runs `chown -R piellybox:piellybox /opt/piellybox`, so the venv,
+`src/` and `scripts/` belong to `piellybox`, and root runs code from there:
+the `ExecStartPre` of `piellybox-hostapd.service` (`apconf.py up` with the
+venv's Python; `piellybox` may `sudo -n systemctl start` that unit),
+`piellybox-watchdog.service` (`scripts/watchdog.sh`, `User=root`), and
+`piellybox-config` (`/usr/local/bin/piellybox-config` links into
+`scripts/`; admins run it with `sudo`). Any process running as `piellybox`,
+the kiosk's Chromium included, can edit those files and have root run them.
+Until the code and venv that root runs are root-owned (for example
+`/opt/piellybox/{src,scripts,venv}` as `root:root` 755, with `piellybox`
+writing only to its own state directory), treat `piellybox` as root-equivalent.
 
 State snapshots (`/ws`, `/api/state`) carry, besides the machine state:
 `portal_open`, `home_node` (the name looked for, for the status screen's
