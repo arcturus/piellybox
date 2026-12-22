@@ -19,10 +19,18 @@ from typing import Callable, Protocol
 
 log = logging.getLogger("piellybox.input")
 
-_CEC_RE = re.compile(r"0x([0-9a-fA-F]{2})")
-# what libcec's cec-client really prints (debug log level):
+# What the box sees from `cec-client -d 8` (log level 8 = TRAFFIC only): raw
+# CEC frames, e.g. on a Samsung TV (verified on hardware):
+#     TRAFFIC: [   27457]	>> 04:44:01      TV (0) -> us (4): key pressed, Up
+#     TRAFFIC: [   27732]	>> 04:45         key released
+# ">>" = received; byte 1 = source/destination nibbles; byte 2 = opcode
+# (0x44 User Control Pressed, 0x45 User Control Released); byte 3 = the key's
+# UI command code (CEC spec table, CEC_UI_COMMANDS below).
+_CEC_FRAME_RE = re.compile(
+    r">>\s+([0-9a-fA-F]{2}):(44|45)(?::([0-9a-fA-F]{2}))?", re.IGNORECASE)
+# The same presses as libcec's own DEBUG lines (log level 16, not what the box
+# runs with; still accepted):
 #     DEBUG:   [   12345]	key pressed: up (1)
-#     DEBUG:   [   12470]	key released: up (1)
 _CEC_NAMED_RE = re.compile(r"key (pressed|released): ([^(]+?) \(([0-9a-fA-F]+)")
 
 
@@ -33,17 +41,29 @@ class KeyEvent:
     repeat: int = 1
 
 
-# CEC key codes (0x40 block) -> normalized names. This is the TV-remote map.
-CEC_KEY_MAP: dict[int, str] = {
-    0x46: "up",
-    0x47: "down",
-    0x48: "right",
-    0x49: "left",
-    0x4A: "back",     # back/home on most remotes
-    0x4B: "select",   # enter/OK
-    0x4C: "home",
-    0x4D: "info",
-    0x8C: "enter",
+# CEC UI command codes (HDMI-CEC spec, "User Control Pressed" operand) ->
+# normalized names. Which of these a TV actually forwards varies by brand;
+# up/down/left/right/select are verified on a Samsung TV (hw/cec.md).
+CEC_UI_COMMANDS: dict[int, str] = {
+    0x00: "select",
+    0x01: "up",
+    0x02: "down",
+    0x03: "left",
+    0x04: "right",
+    0x09: "home",        # Root Menu
+    0x0D: "back",        # Exit
+    0x2B: "enter",
+    0x35: "info",        # Display Information
+    0x44: "play",
+    0x45: "stop",
+    0x46: "pause",
+    0x48: "rewind",
+    0x49: "fastforward",
+    0x4B: "next",        # Forward
+    0x4C: "previous",    # Backward
+    0x61: "playpause",   # Pause-Play Function
+    0x91: "back",        # Samsung "Return" (vendor code, libcec: "return (samsung)")
+    **{0x20 + d: str(d) for d in range(10)},   # number keys 0-9
 }
 
 # libcec key names (cec-client "key pressed: <name> (<code>)") -> normalized.
@@ -59,6 +79,11 @@ CEC_NAME_MAP: dict[str, str] = {
     "return (samsung)": "back",
     "root menu": "home",
     "display information": "info",
+    "play": "play",
+    "pause": "pause",
+    "stop": "stop",
+    "rewind": "rewind",
+    "fast forward": "fastforward",
 }
 
 # normalized name -> xdotool keyname (what Chromium actually receives)
@@ -72,6 +97,15 @@ XDO_KEY_MAP: dict[str, str] = {
     "back": "Escape",
     "home": "Home",
     "info": "F1",
+    # media keys: Chromium hands them to the page / Media Session (Jellyfin)
+    "play": "XF86AudioPlay",
+    "pause": "XF86AudioPause",
+    "playpause": "XF86AudioPlay",
+    "stop": "XF86AudioStop",
+    "rewind": "XF86AudioRewind",
+    "fastforward": "XF86AudioForward",
+    "next": "XF86AudioNext",
+    "previous": "XF86AudioPrev",
 }
 
 
@@ -83,12 +117,13 @@ class InputBackend(Protocol):
 
 
 class CECBackend:
-    """Runs `cec-client -d 8` and maps its key lines to KeyEvents.
+    """Runs cec-client and maps the key frames it logs to KeyEvents.
 
-    HDMI-CEC must be enabled first (see hw/cec.md). cec-client prints lines like
-        DEBUG:   [   12345]	key pressed: up (1)
-    which parse_line() maps by key name (CEC_NAME_MAP); the sink injects the
-    key via xdotool (X11). Tests feed synthetic lines through the same parser.
+    HDMI-CEC must be enabled first (see hw/cec.md). cec-client runs as a
+    playback device named "PiellyBox" at log level 8 (TRAFFIC), and
+    parse_line() turns the received User Control Pressed/Released frames into
+    KeyEvents (CEC_UI_COMMANDS); the sink injects the key via xdotool (X11).
+    Tests and dev/fake-cec*.py feed the same frame format through the parser.
     """
 
     name = "cec"
@@ -107,24 +142,27 @@ class CECBackend:
     # -- pure parser (unit-tested) --------------------------------------
     @staticmethod
     def parse_line(line: str) -> KeyEvent | None:
-        """Parse one cec-client line into a KeyEvent, or None."""
+        """Parse one cec-client line into a KeyEvent, or None.
+
+        A released frame carries no key code: it is returned as key "" with
+        pressed=False (the sink ignores releases; a press is a full tap).
+        """
         line = line.strip()
+        frame = _CEC_FRAME_RE.search(line)
+        if frame:
+            if frame.group(2) == "45":
+                return KeyEvent(key="", pressed=False)
+            if frame.group(3) is None:
+                return None
+            name = CEC_UI_COMMANDS.get(int(frame.group(3), 16))
+            return KeyEvent(key=name, pressed=True) if name else None
         named = _CEC_NAMED_RE.search(line)
         if named:
             name = CEC_NAME_MAP.get(named.group(2).strip().lower())
             if not name:
                 return None
             return KeyEvent(key=name, pressed=named.group(1) == "pressed")
-        # legacy "... 0x46" form (dev/fake-cec*.py)
-        m = _CEC_RE.search(line)
-        if not m:
-            return None
-        code = int(m.group(1), 16)
-        name = CEC_KEY_MAP.get(code)
-        if not name:
-            return None
-        pressed = "pressed" in line and "released" not in line
-        return KeyEvent(key=name, pressed=pressed)
+        return None
 
     # -- lifecycle -------------------------------------------------------
     def start(self, inject: Callable[[KeyEvent], None]) -> None:
@@ -143,10 +181,13 @@ class CECBackend:
         if self.cec_cmd[0] == "cec-client" and not shutil.which("cec-client"):
             return  # no CEC on this box (dev mode); backend stays inert
         cmd = list(self.cec_cmd)
-        # real cec-client: -d 8 = debug log level, where key presses are
-        # reported; fake-cec takes no args
+        # real cec-client: register as a playback device (TVs forward remote
+        # keys to those; libcec's default type is "recording device") with a
+        # readable name for the TV's device list, and log level 8 = TRAFFIC,
+        # where the key frames are (the "key pressed: …" text is DEBUG = 16).
+        # fake-cec takes no args.
         if self.cec_cmd[0] == "cec-client":
-            cmd += ["-d", "8"]
+            cmd += ["-t", "p", "-o", "PiellyBox", "-d", "8"]
         backoff = 1.0
         while not self._stopping.is_set():
             started = time.monotonic()
