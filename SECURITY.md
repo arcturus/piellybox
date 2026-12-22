@@ -17,15 +17,28 @@ These are known, deliberate or not-yet-fixed weaknesses. Reports that only
 restate them are not needed, but ideas or fixes for them are welcome in the
 linked issues.
 
-- **The control API has no authentication** ([#1]). The control app listens
-  on `0.0.0.0:8080`. Anyone on the same network (the WiFi the box joined, its
-  setup hotspot, or your tailnet) can open the phone remote (`/remote`) and
-  the pairing page (`/pair`), move the pointer and type in the kiosk, make
-  the box join another WiFi network, change the Jellyfin address it opens,
-  submit a Tailscale auth key (moving the box to another tailnet), and read
-  most of its settings (since #4's change, not the setup hotspot's
-  passphrase, which only the TV's own page gets). This is on purpose
-  for now, so a phone connects without a pairing step.
+- **Phone pairing over plain HTTP** ([#1]). The control app listens on
+  `0.0.0.0:8080`. Only the TV's own page (loopback, the UI's own origin and
+  `Host`) and devices that paired with a short-lived, single-use code shown
+  on the TV can use it; requests from other websites are refused. The
+  remaining limits: there is **no TLS**, so the code and the long-lived
+  device tokens cross the network in clear and anyone who can watch the
+  traffic (an open WiFi, or anyone with the network's WPA2 passphrase) can
+  copy a token and drive the box; a paired device can do everything the TV
+  can except see the hotspot passphrase; tokens are revoked all at once
+  (`sudo piellybox-config forget-phones`, *Forget phones* on any paired
+  phone's remote page, or the TV's status screen), not one by one; wrong
+  codes lock pairing for everyone, so someone on the network can block
+  pairing until someone at the TV presses *Pair a phone* (or the hotspot or
+  sign-in screen comes up), which ends the lockout; and
+  `require_pairing: false` in the config file
+  (`sudo piellybox-config pairing off`) brings back the open behaviour of
+  earlier versions, where anyone on the network (WiFi, hotspot, tailnet)
+  could drive the box. The kiosk's Chromium shows pages PiellyBox does not
+  control (captive-portal sign-in pages, Jellyfin); they do not get the
+  TV page's access, but the setup does not isolate them further. Not yet
+  verified on a real Pi or phone. Details:
+  [`docs/architecture.md`](docs/architecture.md#authentication-and-phone-pairing).
 - **The setup hotspot's passphrase is only a WPA2 passphrase** ([#4]).
   Every box makes its own random one at install (12 characters, about 59
   bits; a box upgraded from the old shared default gets a new one on its next

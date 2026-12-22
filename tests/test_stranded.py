@@ -331,18 +331,24 @@ def test_wifi_join_payload_round_trips():
 # #4 open question: the passphrase only for the local kiosk
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("host, headers, gets_it", [
-    ("127.0.0.1", {}, True),                                    # local program
     ("127.0.0.1", {"Sec-Fetch-Site": "same-origin"}, True),    # the TV's fetch
     ("127.0.0.1", {"Origin": "http://127.0.0.1:8080", "Sec-Fetch-Site": "same-origin"}, True),
     ("127.0.0.1", {"Origin": "http://localhost:8080"}, True),
-    ("::1", {"Sec-Fetch-Site": "same-origin"}, True),
-    ("::ffff:127.0.0.1", {}, True),
+    ("::1", {"Sec-Fetch-Site": "same-origin", "Host": "[::1]:8080"}, True),
+    ("::ffff:127.0.0.1", {"Sec-Fetch-Site": "same-origin"}, True),
+    ("127.0.0.1", {"Host": "127.0.0.1:8080"}, False),          # a local program (#1)
+    ("127.0.0.1", {"Sec-Fetch-Site": "none"}, False),          # typed into the address bar
     ("127.0.0.1", {"Origin": "http://hotel-portal.test"}, False),   # sign-in page in the kiosk
     ("127.0.0.1", {"Sec-Fetch-Site": "cross-site"}, False),
     ("127.0.0.1", {"Sec-Fetch-Site": "same-site"}, False),
     ("127.0.0.1", {"Origin": "null"}, False),
     ("127.0.0.1", {"Origin": "http://127.0.0.1:9999"}, False),
-    ("192.168.4.57", {}, False),                                # a phone on the hotspot
+    # DNS rebinding: a page whose own name now points at 127.0.0.1
+    ("127.0.0.1", {"Sec-Fetch-Site": "same-origin", "Host": "evil.test:8080"}, False),
+    ("127.0.0.1", {"Origin": "http://127.0.0.1:8080", "Host": "evil.test:8080"}, False),
+    # an SSH tunnel to another port is not the kiosk
+    ("127.0.0.1", {"Origin": "http://127.0.0.1:18080", "Host": "127.0.0.1:18080"}, False),
+    ("192.168.4.57", {"Sec-Fetch-Site": "same-origin"}, False),  # a phone on the hotspot
     ("192.168.4.57", {"Origin": "http://127.0.0.1:8080"}, False),
     ("100.64.0.3", {"Sec-Fetch-Site": "same-origin"}, False),   # the tailnet
 ])
@@ -378,14 +384,22 @@ def asgi_get(app, path, host="192.168.4.57", headers=None):
 
 def test_api_config_over_http_from_another_host_has_no_passphrase(A):
     A.cfg.setup_ap_passphrase = "k7wq-3hzp-c9ma"
-    status, body = asgi_get(A.app, "/api/config")       # a phone on the hotspot
+    phone = {"Host": "192.168.4.1:8080"}
+    status, body = asgi_get(A.app, "/api/config", headers=phone)   # not paired (#1)
+    assert status == 401 and b"k7wq" not in body
+    token = A.auth_store.issue()
+    paired = dict(phone, Authorization="Bearer " + token)
+    status, body = asgi_get(A.app, "/api/config", headers=paired)  # a paired phone
     assert status == 200 and "ap_passphrase" not in json.loads(body)
     assert b"k7wq" not in body
-    assert asgi_get(A.app, "/api/qr/hotspot")[0] == 403
-    status, body = asgi_get(A.app, "/api/config", host="127.0.0.1",
-                            headers={"Sec-Fetch-Site": "same-origin"})
+    assert asgi_get(A.app, "/api/qr/hotspot", headers=paired)[0] == 403
+    kiosk = {"Sec-Fetch-Site": "same-origin", "Host": "127.0.0.1:8080"}
+    status, body = asgi_get(A.app, "/api/config", host="127.0.0.1", headers=kiosk)
     assert json.loads(body)["ap_passphrase"] == "k7wq-3hzp-c9ma"
-    assert asgi_get(A.app, "/api/qr/hotspot", host="127.0.0.1")[0] == 200
+    assert asgi_get(A.app, "/api/qr/hotspot", host="127.0.0.1", headers=kiosk)[0] == 200
+    # a local program (no browser headers) is not the kiosk
+    assert asgi_get(A.app, "/api/qr/hotspot", host="127.0.0.1",
+                    headers={"Host": "127.0.0.1:8080"})[0] == 403
 
 
 def test_hotspot_qr_for_the_kiosk(A, monkeypatch):

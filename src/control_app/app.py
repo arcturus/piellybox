@@ -10,6 +10,13 @@ Serves:
   /api/qr/hotspot  QR to join the setup hotspot (local kiosk only)
   /remote      phone touchpad/keyboard page, driven over /ws-remote
   /api/portal/{open,close}  show / leave a captive portal's sign-in page
+  /api/auth/*  phone pairing: the code on the TV -> a device token (epic #1)
+  /health      liveness, always open
+
+Who may call what (epic #1, see _deny and docs/architecture.md): the TV's own
+page (the "kiosk": loopback, the UI's own origin and Host) needs no token;
+anything else needs a device token from pairing, unless require_pairing is
+off in config.yaml. Requests from another site are refused either way.
 
 On the Pi, piellybox-control.service runs this under systemd and
 piellybox-kiosk.service points Chromium --kiosk at http://127.0.0.1:8080. The
@@ -26,13 +33,17 @@ import os
 import socket
 import time
 import urllib.parse
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
+from starlette.requests import HTTPConnection
 import qrcode
 
+import auth
+import config as _config
 from config import Config, ensure_ap_passphrase
 from state import StateMachine, Observation, State, MachineState
 from tailscale import TailscaleManager
@@ -611,7 +622,68 @@ def _publish_rptr() -> None:
             pass
 
 
-app = FastAPI(title="PiellyBox control")
+@asynccontextmanager
+async def _lifespan(_app):
+    await _start()
+    try:
+        yield
+    finally:
+        await _stop()
+
+
+app = FastAPI(title="PiellyBox control", lifespan=_lifespan)
+
+
+# ---------------------------------------------------------------------------
+# Who is calling (epic #1)
+#
+# - the kiosk: the TV's own PiellyBox page. Loopback alone is not enough:
+#   pages from other sites shown in the kiosk (captive-portal sign-in pages,
+#   Jellyfin) also connect from loopback, and a page whose own name was
+#   re-pointed at 127.0.0.1 (DNS rebinding) is "same-origin" with itself. So:
+#   loopback AND the UI's own origin AND a Host header naming loopback with
+#   this app's port. Requests tunnelled or proxied in (an SSH tunnel to
+#   another port, `tailscale serve`) carry another Host and are not the kiosk.
+# - a paired device: presents a device token (cookie set by /api/auth/pair,
+#   or `Authorization: Bearer`).
+# - anybody else: only the pages, /health and the pairing endpoints.
+# Requests from another site (Origin / Sec-Fetch-Site) are refused on every
+# API route and WebSocket, also when require_pairing is off.
+# ---------------------------------------------------------------------------
+auth_store = auth.TokenStore(lambda: _config.CONFIG_DIR / auth.TOKENS_FILE)
+
+
+def _pair_changed(why: str) -> None:
+    """The code on the TV was used, replaced or locked: redraw it."""
+    _publish_pair({"changed": why})
+    if _pair_overlay_on and why in ("used", "locked", "expired"):
+        try:
+            task = asyncio.get_running_loop().create_task(_tv_overlay(None))
+        except RuntimeError:
+            return    # not on the event loop: the overlay times out by itself
+        _bg_tasks.add(task)
+        task.add_done_callback(_bg_tasks.discard)
+
+
+pairing = auth.Pairing(on_change=_pair_changed)
+# TV sockets (kiosk only) that get {"pair": …} messages
+pair_subs: set[asyncio.Queue] = set()
+# sockets let in by a device token: closed when the tokens are revoked
+_token_sockets: dict[WebSocket, str] = {}
+# the pairing code is drawn over a Jellyfin page (see _show_code_on_tv)
+_pair_overlay_on = False
+# last time a phone asked for the code on the TV (rate limit)
+_show_code_at = 0.0
+SHOW_CODE_EVERY = 10.0     # seconds between two "show the code" requests
+SHOW_CODE_FOR = 120        # seconds the code stays up when a phone asked
+
+
+def _publish_pair(msg: dict) -> None:
+    for q in list(pair_subs):
+        try:
+            q.put_nowait(msg)
+        except asyncio.QueueFull:
+            pass
 
 
 def _loopback(host: str | None) -> bool:
@@ -624,27 +696,119 @@ def _loopback(host: str | None) -> bool:
     return ip.is_loopback
 
 
+_LOCAL_NAMES = ("127.0.0.1", "localhost", "[::1]")
+
+
 def _own_origins() -> set[str]:
-    return {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}", f"http://[::1]:{PORT}"}
+    return {f"http://{h}:{PORT}" for h in _LOCAL_NAMES}
 
 
-def _from_kiosk(request: Request) -> bool:
+def _local_host_header(conn: HTTPConnection) -> bool:
+    """Host names loopback with this app's port (the DNS-rebinding guard)."""
+    return conn.headers.get("host", "").lower() in {f"{h}:{PORT}" for h in _LOCAL_NAMES}
+
+
+def _peer_loopback(conn: HTTPConnection) -> bool:
+    return _loopback(conn.client.host if conn.client else None)
+
+
+def _from_kiosk(conn: HTTPConnection) -> bool:
     """The request comes from the TV's own PiellyBox page (epic #1's rule).
 
-    Loopback alone is not enough: pages from other sites shown in the kiosk
-    (captive-portal sign-in pages, Jellyfin) also connect from loopback. A
-    browser marks those: an `Origin` that is not the PiellyBox UI's, or
-    `Sec-Fetch-Site` other than same-origin / none. Chromium sends no Origin
-    on a same-origin GET, so its absence is fine; a request with neither
-    header is a local program, not a web page.
+    Loopback peer, a Host header naming loopback with our port, and the UI's
+    own origin: `Origin` when the browser sends one (every POST/PUT and
+    WebSocket), else `Sec-Fetch-Site: same-origin` (Chromium sends no Origin
+    on a same-origin GET). A request with neither is a local program, not
+    the kiosk page.
     """
-    if not _loopback(request.client.host if request.client else None):
+    if not (_peer_loopback(conn) and _local_host_header(conn)):
         return False
-    origin = request.headers.get("origin")
-    if origin is not None and origin not in _own_origins():
+    origin = conn.headers.get("origin")
+    if origin is not None:
+        return origin in _own_origins()
+    return conn.headers.get("sec-fetch-site") == "same-origin"
+
+
+def _local_program(conn: HTTPConnection) -> bool:
+    """A program on the box itself (watchdog, kiosk start script: curl), not a
+    web page: loopback, local Host, and none of the headers browsers add."""
+    if not (_peer_loopback(conn) and _local_host_header(conn)):
         return False
-    site = request.headers.get("sec-fetch-site")
-    return site is None or site in ("same-origin", "none")
+    return not any(h in conn.headers for h in
+                   ("origin", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"))
+
+
+def _same_origin(conn: HTTPConnection) -> bool:
+    """Not sent by a page from another site.
+
+    A browser sends `Origin` on every POST/PUT and WebSocket: it must be the
+    address the request was sent to (its Host). Without Origin, a browser's
+    `Sec-Fetch-Site` must not say another site. Programs (curl) send neither.
+    """
+    origin = conn.headers.get("origin")
+    if origin is not None:
+        try:
+            o = urllib.parse.urlsplit(origin)
+        except ValueError:
+            return False
+        return (o.scheme in ("http", "https") and bool(o.netloc)
+                and o.netloc.lower() == conn.headers.get("host", "").lower())
+    return conn.headers.get("sec-fetch-site") in (None, "same-origin", "none")
+
+
+def _token(conn: HTTPConnection) -> str | None:
+    h = conn.headers.get("authorization", "")
+    if h[:7].lower() == "bearer ":
+        return h[7:].strip() or None
+    return conn.cookies.get(auth.COOKIE) or None
+
+
+def _authorized(conn: HTTPConnection) -> bool:
+    """May use the API: pairing off, the kiosk, or a valid device token."""
+    return (not cfg.require_pairing) or _from_kiosk(conn) or auth_store.valid(_token(conn))
+
+
+# paths anyone may load: the pages themselves hold no secrets, /health is for
+# monitoring, /dev/* only exists in the dev app (simulated captive portal)
+_OPEN_PATHS = {"/", "/pair", "/remote", "/health", "/favicon.ico"}
+# API routes for phones that are not paired yet (still same-origin only)
+_PAIRING_API = {"/api/auth/status", "/api/auth/pair", "/api/auth/show-code"}
+# API routes only the TV's own page may use (they show the code, clear a
+# pairing lockout, or hold the hotspot passphrase). /api/auth/forget is not
+# here: a paired phone may forget every paired phone too (itself included),
+# so a lost phone can be revoked while the TV shows Jellyfin.
+_KIOSK_API = {"/api/auth/code", "/api/qr/pair", "/api/qr/hotspot"}
+
+
+def _deny(conn: HTTPConnection) -> Response | None:
+    """The access rule for an HTTP request; None = let it through."""
+    path = conn.url.path
+    if path in _OPEN_PATHS or path.startswith("/dev/"):
+        return None
+    if not _same_origin(conn):
+        return JSONResponse({"ok": False, "error": "request from another site refused"},
+                            status_code=403)
+    if path in _PAIRING_API:
+        return None
+    if path in _KIOSK_API:
+        if _from_kiosk(conn):
+            return None
+        return JSONResponse({"ok": False, "error": "only the TV's own page"},
+                            status_code=403)
+    if path == "/api/state" and _local_program(conn):
+        return None   # the watchdog and the kiosk start script read the state
+    if _authorized(conn):
+        return None
+    return JSONResponse({"ok": False, "error": "not paired", "pair": True},
+                        status_code=401)
+
+
+@app.middleware("http")
+async def _guard(request: Request, call_next):
+    denied = _deny(request)
+    if denied is not None:
+        return denied
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -656,7 +820,55 @@ async def _count_remote_requests(request: Request, call_next):
     return await call_next(request)
 
 
-@app.on_event("startup")
+async def _ws_admit(socket: WebSocket) -> tuple[bool, bool, str | None]:
+    """Let a WebSocket in, or refuse it: (admitted, from the kiosk, token).
+
+    From another site: refused before the upgrade (HTTP 403). Not paired:
+    accepted and closed at once with code 4401, so the page can tell "pair
+    again" apart from a dropped connection.
+    """
+    if not _same_origin(socket):
+        await socket.close(code=4403)
+        return False, False, None
+    kiosk = _from_kiosk(socket)
+    tok = _token(socket)
+    await socket.accept()
+    if kiosk or not cfg.require_pairing:
+        return True, kiosk, None
+    if not auth_store.valid(tok):
+        await socket.close(code=4401)
+        return False, False, None
+    _token_sockets[socket] = tok
+    return True, False, tok
+
+
+def _still_paired(tok: str | None) -> bool:
+    """A socket let in by a token: is that token still valid (not revoked)?"""
+    return tok is None or not cfg.require_pairing or auth_store.valid(tok)
+
+
+async def _forget_phones() -> int:
+    """Revoke every device token and close the sockets they opened."""
+    n = await asyncio.to_thread(auth_store.revoke_all)
+    for s in list(_token_sockets):
+        _token_sockets.pop(s, None)
+        try:
+            await s.close(code=4401)
+        except Exception:  # noqa: BLE001 — already gone
+            pass
+    log.info("forgot %d paired phone(s)", n)
+    return n
+
+
+def _set_token_cookie(resp: Response, token: str) -> None:
+    # HttpOnly: page scripts never see it; SameSite=Strict: other sites'
+    # pages cannot make the phone's browser send it. Kept per address (the
+    # hotspot's 192.168.4.1 and the LAN address are two cookies). No Secure
+    # flag: there is no TLS (a known limit).
+    resp.set_cookie(auth.COOKIE, token, max_age=400 * 86400, httponly=True,
+                    samesite="strict", path="/")
+
+
 async def _start() -> None:
     global _loop
     _loop = asyncio.get_running_loop()
@@ -707,9 +919,14 @@ async def _overlay_keeper() -> None:
         await pointer.cdp.move_overlay(float(x), float(y))
 
 
-@app.on_event("shutdown")
 async def _stop() -> None:
     await sm.stop()
+
+
+@app.get("/health")
+async def health() -> dict:
+    """Liveness for monitoring: open to everyone, says nothing else."""
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -722,7 +939,9 @@ async def index() -> FileResponse:
 
 @app.websocket("/ws")
 async def ws_state(socket: WebSocket) -> None:
-    await socket.accept()
+    admitted, kiosk, tok = await _ws_admit(socket)
+    if not admitted:
+        return
     q = sm.subscribe()
     actions: asyncio.Queue = asyncio.Queue()
 
@@ -738,7 +957,11 @@ async def ws_state(socket: WebSocket) -> None:
     rt = asyncio.create_task(recv_loop())
     rptr_q = asyncio.Queue(maxsize=1)
     rptr_subs.add(rptr_q)
-    t_state = t_action = t_rptr = None
+    # pairing-code news ({"pair": …}) only for the TV's own page
+    pair_q: asyncio.Queue = asyncio.Queue(maxsize=8)
+    if kiosk:
+        pair_subs.add(pair_q)
+    t_state = t_action = t_rptr = t_pair = None
     try:
         # initial snapshot
         snap = _snap(sm.cur.__dict__)
@@ -748,14 +971,23 @@ async def ws_state(socket: WebSocket) -> None:
         t_state = asyncio.create_task(q.get())
         t_action = asyncio.create_task(actions.get())
         t_rptr = asyncio.create_task(rptr_q.get())
+        t_pair = asyncio.create_task(pair_q.get())
         while True:
             # multiplex: push on state change, rptr move, OR handle an SPA action.
             # Each channel always holds exactly ONE live pending get() task; when
             # one completes we simply replace it with a fresh one. Losers are NOT
             # cancelled — they keep waiting on their queues (correct), so there is
             # no leak and no stale "done" cancelled task left in the wait set.
-            done, _ = await asyncio.wait({t_state, t_action, t_rptr},
+            done, _ = await asyncio.wait({t_state, t_action, t_rptr, t_pair, rt},
                                          return_when=asyncio.FIRST_COMPLETED)
+            if rt in done:
+                break     # the page went away (or the socket was closed)
+            if not _still_paired(tok):
+                await socket.close(code=4401)   # forgotten (piellybox-config)
+                break
+            if t_pair in done:
+                await socket.send_json({"pair": t_pair.result()})
+                t_pair = asyncio.create_task(pair_q.get())
             if t_rptr in done:
                 # own message type: a pointer move is not a state change, and
                 # the SPA re-scans / re-renders on every state message
@@ -778,14 +1010,16 @@ async def ws_state(socket: WebSocket) -> None:
                 if reply:
                     await socket.send_json(reply)
                 t_action = asyncio.create_task(actions.get())
-    except WebSocketDisconnect:
-        pass
+    except (WebSocketDisconnect, RuntimeError):
+        pass   # RuntimeError: sending on a socket closed by _forget_phones
     finally:
-        for t in (t_state, t_action, t_rptr, rt):
+        for t in (t_state, t_action, t_rptr, t_pair, rt):
             if t is not None:
                 t.cancel()
         sm.unsubscribe(q)
         rptr_subs.discard(rptr_q)
+        pair_subs.discard(pair_q)
+        _token_sockets.pop(socket, None)
 
 
 def _known(ssid: str, profiles: dict | None = None) -> bool:
@@ -935,6 +1169,172 @@ async def api_qr_hotspot(request: Request) -> Response:
                     headers={"Cache-Control": "no-store"})
 
 
+# ---------------------------------------------------------------------------
+# Phone pairing (epic #1): the code on the TV -> a device token
+#   GET  /api/auth/status     anyone: is pairing needed, is this device paired
+#   POST /api/auth/pair       anyone: {code} -> token cookie (rate limited)
+#   POST /api/auth/show-code  anyone: put the code on the TV (rate limited)
+#   GET  /api/auth/code       TV only: the code, how long it lives
+#   POST /api/auth/code       TV only: someone at the TV pressed *Pair a phone*
+#                             (or the hotspot / sign-in screen came up): end
+#                             any lockout, new code
+#   GET  /api/qr/pair         TV only: QR of the setup page / remote + code
+#   POST /api/auth/forget     TV or a paired phone: forget every paired phone
+# The code travels in the QR's #fragment, which browsers never send to the
+# server: it does not end up in any access log.
+# ---------------------------------------------------------------------------
+class CodePayload(BaseModel):
+    code: str = ""
+
+
+@app.get("/api/auth/status")
+async def api_auth_status(request: Request) -> JSONResponse:
+    tok = _token(request)
+    valid = auth_store.valid(tok)
+    resp = JSONResponse({
+        "required": cfg.require_pairing,
+        "paired": (not cfg.require_pairing) or _from_kiosk(request) or valid,
+        "retry_after": pairing.retry_after(),
+    })
+    if valid and tok and request.cookies.get(auth.COOKIE) == tok:
+        _set_token_cookie(resp, tok)   # in use: keep it from running out
+    return resp
+
+
+@app.post("/api/auth/pair")
+async def api_auth_pair(p: CodePayload, request: Request) -> JSONResponse:
+    res = pairing.attempt(p.code)
+    if res == "locked":
+        wait = pairing.retry_after()
+        return JSONResponse({"ok": False, "error": "too many wrong codes",
+                             "retry_after": wait},
+                            status_code=429, headers={"Retry-After": str(wait)})
+    if res != "ok":
+        return JSONResponse({"ok": False, "error": "wrong or expired code",
+                             "retry_after": pairing.retry_after()}, status_code=401)
+    token = await asyncio.to_thread(
+        auth_store.issue, request.headers.get("user-agent", ""))
+    log.info("a phone was paired (%d paired now)", auth_store.count())
+    resp = JSONResponse({"ok": True})
+    _set_token_cookie(resp, token)
+    return resp
+
+
+@app.get("/api/auth/code")
+async def api_auth_code() -> dict:
+    return _code_info(*pairing.current())
+
+
+@app.post("/api/auth/code")
+async def api_auth_code_fresh() -> dict:
+    """The TV asks for a fresh code because someone there wants to pair.
+
+    Clears a lockout too: wrong codes from the LAN (another guest, a page
+    using DNS rebinding) could otherwise keep pairing refused, and at a new
+    network the phone must pair again before it can sign in to a captive
+    portal. Kiosk only (_KIOSK_API): a phone's show-code request never gets
+    here, so the limiter still holds whoever is guessing."""
+    return _code_info(*pairing.reset())
+
+
+def _code_info(code: str, left: float) -> dict:
+    return {"code": code, "expires_in": int(left), "retry_after": pairing.retry_after(),
+            "required": cfg.require_pairing, "paired": auth_store.count(),
+            "remote_url": _remote_url(), "pair_url": wifi.qr_payload()}
+
+
+@app.get("/api/qr/pair")
+async def api_qr_pair(target: str = Query("remote", alias="for")) -> Response:
+    """QR of the setup page (`for=setup`) or the phone remote, with the code."""
+    import io
+
+    base = wifi.qr_payload() if target == "setup" else _remote_url()
+    if not base:
+        return Response(status_code=404)
+    code, _ = pairing.current()
+    buf = io.BytesIO()
+    qrcode.make(f"{base}#code={code}").save(buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/auth/forget")
+async def api_auth_forget() -> dict:
+    return {"ok": True, "forgotten": await _forget_phones()}
+
+
+@app.post("/api/auth/show-code")
+async def api_auth_show_code() -> JSONResponse:
+    """A phone that is not paired asks to see the code on the TV."""
+    global _show_code_at
+    now = time.monotonic()
+    if now - _show_code_at < SHOW_CODE_EVERY:
+        return JSONResponse({"ok": False, "error": "asked a moment ago: look at the TV"},
+                            status_code=429)
+    _show_code_at = now
+    err = await _show_code_on_tv()
+    return JSONResponse({"ok": not err, "error": err}, status_code=200 if not err else 409)
+
+
+async def _show_code_on_tv() -> str:
+    """Show the code on whatever the TV shows now; "" or why it could not.
+
+    The PiellyBox UI draws it itself. Over Jellyfin (the configured server,
+    trusted) it is drawn with CDP. Never over another site's page (a
+    captive-portal sign-in page): that page could read it.
+    """
+    url =await asyncio.to_thread(pointer.cdp.current_url)
+    if _kiosk_elsewhere(url):
+        if (urllib.parse.urlsplit(url).hostname
+                != urllib.parse.urlsplit(cfg.jellyfin_url).hostname):
+            return ("The TV is showing another web page. Press Home on the TV "
+                    "remote, then try again.")
+        code, left = pairing.current()
+        if not await _tv_overlay(code, min(int(left), SHOW_CODE_FOR)):
+            return "Could not show the code on the TV."
+        return ""
+    if not pair_subs:
+        return "The TV screen is not connected to PiellyBox right now."
+    _publish_pair({"show": SHOW_CODE_FOR})
+    return ""
+
+
+def _overlay_js(code: str | None, secs: int = 0) -> str:
+    """Page script drawing (or, with no code, removing) the code box."""
+    return (
+        "(function(c,s){var id='__pbpair',d=document.getElementById(id);"
+        "if(d)d.remove();if(!c)return true;"
+        "d=document.createElement('div');d.id=id;"
+        "d.style.cssText='position:fixed;right:3vw;top:3vh;z-index:2147483647;"
+        "background:#121922;color:#e8eef5;border:2px solid #ffb020;border-radius:12px;"
+        "padding:2vh 2.4vw;font:600 2.4vh system-ui,sans-serif;text-align:center;"
+        "pointer-events:none';"
+        "var t=document.createElement('div');t.textContent='PiellyBox: code to pair a phone';"
+        "var b=document.createElement('div');b.textContent=c.slice(0,3)+' '+c.slice(3);"
+        "b.style.cssText='font:700 7vh monospace;letter-spacing:.12em;margin-top:1vh;"
+        "color:#ffb020';"
+        "d.appendChild(t);d.appendChild(b);"
+        "(document.body||document.documentElement).appendChild(d);"
+        "setTimeout(function(){d.remove()},s*1000);return true})"
+        f"({json.dumps(code)},{int(secs)})"
+    )
+
+
+async def _tv_overlay(code: str | None, secs: int = 0) -> bool:
+    """Draw / remove the pairing code over the page in the kiosk tab (CDP)."""
+    global _pair_overlay_on
+    cdp = pointer.cdp
+    try:
+        if getattr(cdp, "_ws", None) is None and not await cdp.connect():
+            return False
+        await cdp._rpc("Runtime.evaluate", {"expression": _overlay_js(code, secs)})  # noqa: SLF001
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not draw the pairing code on the TV: %s", e)
+        return False
+    _pair_overlay_on = code is not None
+    return True
+
+
 async def _finish_pairing(ssid: str) -> None:
     # let the HTTP response reach the phone before its hotspot disappears
     await asyncio.sleep(1.0)
@@ -1079,10 +1479,16 @@ async def remote_page() -> FileResponse:
 
 @app.websocket("/ws-remote")
 async def ws_remote(socket: WebSocket) -> None:
-    await socket.accept()
+    admitted, _, tok = await _ws_admit(socket)
+    if not admitted:
+        return
     try:
         while True:
             raw = await socket.receive_text()
+            if not _still_paired(tok):
+                # tokens revoked (TV or piellybox-config) while connected
+                await socket.close(code=4401)
+                return
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
@@ -1098,8 +1504,10 @@ async def ws_remote(socket: WebSocket) -> None:
                 ok = False  # malformed numbers etc.: ignore, keep the socket
             _publish_rptr()  # TV dot follows the phone in real time
             await socket.send_json({"ok": ok, "via": pointer.active})
-    except WebSocketDisconnect:
-        pass
+    except (WebSocketDisconnect, RuntimeError):
+        pass   # RuntimeError: closed by _forget_phones meanwhile
+    finally:
+        _token_sockets.pop(socket, None)
 
 
 async def _remote_event(msg: dict, raw: str) -> bool:
