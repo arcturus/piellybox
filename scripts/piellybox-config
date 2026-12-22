@@ -21,6 +21,12 @@
 #                                        0 = until cancelled)
 #   sudo piellybox-config set portal_probe_url http://example.org/generate_204
 #                                        ("" = captive-portal detection off)
+#   sudo piellybox-config set return_key back_long  (TV-remote key from Jellyfin
+#                                        to the PiellyBox menu: home | back_long
+#                                        | red | green | yellow | blue)
+#   sudo piellybox-config set auto_return 15  (s out of "ready" with Jellyfin
+#                                        on screen before the TV shows why;
+#                                        0 = never)
 #
 # Edits config.yaml (PIELLYBOX_CONFIG_DIR, default /etc/piellybox) — the single
 # source of truth — and restarts the control service so it picks the values up
@@ -31,7 +37,7 @@ set -euo pipefail
 
 CFG_DIR="${PIELLYBOX_CONFIG_DIR:-/etc/piellybox}"
 SVC="piellybox-control.service"   # on the Pi; dev VM uses piellybox-dev-gui
-KEYS="jellyfin_url | jellyfin_address | home_node | ts_auth_key | wifi_country | ap_ssid | ap_passphrase | ap_auto_start | ap_idle_stop | portal_probe_url"
+KEYS="jellyfin_url | jellyfin_address | home_node | ts_auth_key | wifi_country | ap_ssid | ap_passphrase | ap_auto_start | ap_idle_stop | portal_probe_url | return_key | auto_return"
 
 # run python from the project venv when present (has pyyaml), else system python3
 PY=python3
@@ -80,7 +86,11 @@ WHERE = {
     "ap_idle_stop": ("setup_ap", "idle_stop", 600),
     "portal_probe_url": (None, "portal_probe_url",
                          "http://connectivitycheck.gstatic.com/generate_204"),
+    "return_key": ("kiosk", "return_key", "home"),
+    "auto_return": ("kiosk", "auto_return", 15),
 }
+# kiosk.return_key values: the same as config.RETURN_KEYS (tests check)
+RETURN_KEYS = ("home", "back_long", "red", "green", "yellow", "blue")
 
 
 # Same as config.generate_passphrase (tests check they agree): 3 groups of 4
@@ -135,7 +145,11 @@ def clean(key, val):
                      "the system's")
     elif key == "ap_passphrase" and val and not (8 <= len(val) <= 63 and val.isascii()):
         sys.exit("ap_passphrase must be 8-63 ASCII characters, or \"\" for an open hotspot")
-    elif key in ("ap_auto_start", "ap_idle_stop"):
+    elif key == "return_key":
+        val = val.strip().lower()
+        if val not in RETURN_KEYS:
+            sys.exit(f"return_key must be one of: {' | '.join(RETURN_KEYS)}")
+    elif key in ("ap_auto_start", "ap_idle_stop", "auto_return"):
         try:
             val = int(val.strip())
         except ValueError:
@@ -174,6 +188,9 @@ if mode == "show":
     print(f"ap_auto_start : {get('ap_auto_start')} s   (no input -> hotspot starts; 0 = never)")
     print(f"ap_idle_stop  : {get('ap_idle_stop')} s   (unused hotspot stops; 0 = never)")
     print(f"portal_probe_url: {get('portal_probe_url') or '(captive-portal detection off)'}")
+    print(f"return_key    : {get('return_key')}   (TV-remote key: Jellyfin <-> PiellyBox menu)")
+    print(f"auto_return   : {get('auto_return')} s   (not ready with Jellyfin on screen -> "
+          "PiellyBox screen; 0 = never)")
 elif mode == "get":
     if args[0] not in WHERE:
         sys.exit(f"unknown key: {args[0]}")

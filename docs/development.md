@@ -111,6 +111,7 @@ delete `dev/qemu/trixie-golden.qcow2`, re-run `image`. To reset a *guest* only:
 | `bash dev/dev.sh sync` | Push host source → guest `~/jellybox-deploy/piellybox` only |
 | `bash dev/dev.sh test` | pytest on host (uses `.venv-dev` when present), then guest — guest run is skipped if the VM is down |
 | `bash dev/dev.sh portal-shots` | recapture the captive-portal screenshots in `docs/screenshots/` from the simulated portal (`dev/portal_shots.py`; needs a Chromium headless shell, `CHROME=` to override) |
+| `bash dev/dev.sh return-shots` | recapture `menu.png`, `remote-menu.png` and `auto-return.png` in `docs/screenshots/` (`dev/return_shots.py`: Home through the fake cec-client opens the menu over a Jellyfin stand-in, then the stand-in stops answering `/health` and the box returns by itself; same Chromium needs, a full Chrome via `CHROME=` works too) |
 | `bash dev/dev.sh pdf` | regenerate `docs/PiellyBox-README.pdf` from `README.md` (`dev/build_pdf.py`: python-markdown → headless Chromium). Needs `pip install markdown` in `.venv-dev` and a Chromium/Chrome binary (Playwright's headless shell is picked up automatically; override with `CHROME=`). Run it after editing the README — the PDF is never edited by hand |
 | `bash dev/dev.sh tunnel [off]` | Manage host `:18080` → guest `:8080` (phone UI) |
 | `bash dev/dev.sh logs [-n N]` | Tail the control-app log in the guest |

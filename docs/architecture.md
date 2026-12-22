@@ -201,13 +201,90 @@ falls back to `ts_connecting`, the probe says `portal`, and the next poll
 enters `portal` instead of waiting 60 s for the generic error.
 
 The SPA subscribes via WebSocket and re-renders on state change. When state ==
-`ready`, the SPA does `location.href = jellyfin_url` (single tab, no juggling).
-There is no path back from Jellyfin to the PiellyBox UI yet (README → "Future
-work / not implemented"). The one exception is the portal state: if a portal
-session expires while Jellyfin is on screen, the portal keeper
-(`_portal_keeper_tick` in `app.py`) sees the `portal` state with the kiosk tab
-on a foreign page and navigates it back to the PiellyBox UI, which then shows
-the sign-in screen.
+`ready`, the SPA does `location.href = jellyfin_url` (single tab, no juggling)
+— unless the PiellyBox menu was asked for (`menu_open`, see
+[Return from Jellyfin](#return-from-jellyfin)). If a portal session expires
+while Jellyfin is on screen, the portal keeper (`_portal_keeper_tick` in
+`app.py`) sees the `portal` state with the kiosk tab on a foreign page and
+navigates it back to the PiellyBox UI at once, which then shows the sign-in
+screen; any other way out of `ready` brings the UI back after
+`kiosk.auto_return` seconds.
+
+## Return from Jellyfin
+
+Epic #2. Navigation only: the control app sends the kiosk tab between
+Jellyfin and its own UI with the same helper as the captive-portal code
+(`CdpSink.navigate` / `current_url`, below). `state.py` is unchanged: whether
+the menu is up is kiosk state kept in `app.py`, not a machine state.
+
+- **Where the kiosk is.** A tab on an `http(s)` page whose host is not
+  `127.0.0.1` / `localhost`, while no sign-in page is open, is taken to be
+  Jellyfin (`_on_jellyfin`); the control app asks Chrome when it needs to know.
+- **The menu flag** (`_menu_open`, in snapshots as `menu_open`): set when the
+  PiellyBox screens are asked for on purpose in `ready` (`kiosk_menu`; out
+  of `ready` it only brings the kiosk home and leaves the flag off, so the
+  hand-off still happens when the box is back). In `ready` the SPA then shows
+  the status screen as a menu — *Back to Jellyfin* first and selected, then
+  *Re-pick network*, *Edit server*, *Diagnostics*, the pairing buttons — and
+  does not hand off. It is cleared by *Back to Jellyfin* and by a network
+  change (*Re-pick network*, a connect), so after one the box goes on to
+  Jellyfin by itself. In memory only: a control-app restart, or a reboot,
+  hands off as before.
+- **The return key** (`kiosk.return_key`, default `home` = CEC Root Menu
+  `0x09`). `_key_sink` intercepts it before `xdotool`; the decision is the
+  pure `return_action()`:
+
+  | Kiosk shows | State | Return key does |
+  |---|---|---|
+  | a sign-in page we opened | any | closes it (Home does too, whatever the return key) |
+  | Jellyfin | any | menu: flag set, tab sent to `http://127.0.0.1:8080/` |
+  | the PiellyBox UI | `ready`, menu up | back to Jellyfin: flag cleared, the SPA hands off |
+  | the PiellyBox UI | `ready`, "Launching Jellyfin…" | stays: flag set |
+  | the PiellyBox UI | anything else | nothing: the key goes to the page |
+  | unknown (Chrome not answering) | any | nothing: the key goes to the page |
+
+  Back (`0x0D` Exit, `0x91` Samsung Return) is never intercepted: Jellyfin
+  needs it. On the PiellyBox menu, Back (Escape) is *Back to Jellyfin*.
+  Other values: the colour keys `red` `green` `yellow` `blue` (`0x72` `0x73`
+  `0x74` `0x71`; never typed into the page), and `back_long`: `InputBridge`
+  then puts a `LongPress` filter between the CEC backend and the sink, which
+  holds each Back press until its *User Control Released* (`0x45`) frame and
+  passes it on as `back` (released within 1 s) or `back_long` (held longer).
+  A TV that repeats the pressed frame while the key is down gets the long
+  press as soon as a repeat passes 1 s; a lost release turns into a short
+  Back before the next key. A `back_long` with nothing to switch is a Back.
+- **Phone.** `/ws-remote` `{type:"kiosk", action:"menu"|"jellyfin"}`; the
+  `/remote` page shows one button for it under its header (*⌂ PiellyBox menu
+  on the TV* / *▶ Back to Jellyfin on the TV*, from the polled state). The
+  D-pad's Home sends the `home` key, so with the default return key it does
+  the same as the TV remote.
+- **Auto-return.** The keeper task that watches the portal state also notes
+  when the state leaves `ready`. Once it has been out of `ready` (anything
+  but `portal`, which returns at once) for `kiosk.auto_return` seconds
+  (default 15; `0` = never) with Jellyfin on screen, it sends the tab to the
+  PiellyBox UI, which shows the status or error screen. The menu flag stays
+  off, so when the box is `ready` again the SPA hands off to Jellyfin by
+  itself. A single failed 3 s poll (`ready` → `ts_connecting` → `ready`)
+  does not reach the threshold, and the count starts again at each return
+  to `ready`.
+
+| Where | What |
+|---|---|
+| `POST /api/kiosk/menu` | the menu on the TV; `502` if Chrome's DevTools endpoint does not answer or the kiosk could not be navigated |
+| `POST /api/kiosk/jellyfin` | leave the menu for Jellyfin; `409` outside `ready` |
+| `/ws` actions `{type:"menu"}`, `{type:"jellyfin"}` | the same from the TV page (*Back to Jellyfin* failing outside `ready` answers `{notice: …}`) |
+| `/ws-remote` `{type:"kiosk", action:"menu"\|"jellyfin"}` | the same from the phone |
+| state snapshots | carry `menu_open` and `return_key` (the SPA names the key in its hints) |
+
+Both routes follow the normal access rule (kiosk or paired phone); they
+navigate the kiosk no further than `/api/portal/*` does. As for sign-in
+pages there is no `xdotool` fallback: without the DevTools connection the
+menu cannot be brought over Jellyfin. When Chrome does not answer at all the
+flag is still set, so a PiellyBox page that is on screen shows the menu. Playback is not
+paused before leaving Jellyfin: navigating away stops it, and where it resumes
+depends on what Jellyfin had saved. None of this has run on a Pi or a real TV
+yet: which of Root Menu, a held Back or a colour key a given TV passes on over
+HDMI-CEC is not verified (see [`hw/cec.md`](../hw/cec.md)).
 
 ## Captive portals
 
@@ -245,8 +322,8 @@ spent on a network that cannot reach Tailscale yet.
 **Kiosk navigation helper.** The control app can send the kiosk tab to a URL
 and bring it back: `CdpSink.navigate(url)` in `pointer.py` (CDP
 `Page.navigate` on the kiosk's DevTools connection, port 9222) and
-`CdpSink.current_url()`. It is deliberately generic — the "return from
-Jellyfin" epic (#2) needs the same two operations and is meant to reuse it.
+`CdpSink.current_url()`. It is deliberately generic: the return from
+Jellyfin (#2, [above](#return-from-jellyfin)) uses the same two operations.
 There is no `xdotool` fallback: without a working DevTools connection the
 sign-in page cannot be shown (the TV gets a notice, the API answers 502).
 
@@ -304,10 +381,14 @@ class InputBackend(Protocol):
   active source (the TV switches to the box's input as a result). It parses
   received *User Control Pressed* frames (`>> X4:44:CC`) by the spec's UI
   command code (`CEC_UI_COMMANDS`: select, arrows, root menu→home,
-  exit/Samsung return→back, media keys, digits) into `KeyEvent`s; libcec's
-  DEBUG text (`key pressed: up (1)`) is accepted too. The sink runs
-  `xdotool key` (X11) so Chromium receives them as normal keystrokes. Arrow
-  and Select frames are captured from one real TV; details and tested TVs in
+  exit/Samsung return→back, media keys, digits, colour keys) into
+  `KeyEvent`s; libcec's DEBUG text (`key pressed: up (1)`) is accepted too.
+  The sink (`_key_sink` in `app.py`) first takes out the return key (see
+  [Return from Jellyfin](#return-from-jellyfin)), then runs `xdotool key`
+  (X11) so Chromium receives the rest as normal keystrokes; the colour keys
+  are never typed. With `kiosk.return_key: back_long`, a `LongPress` filter
+  between backend and sink tells a held Back from a short one. Arrow and
+  Select frames are captured from one real TV; details and tested TVs in
   [`hw/cec.md`](../hw/cec.md).
 - **Web remote (phone):** the `/remote` page talks to the `/ws-remote`
   WebSocket with `{type:"move"|"click"|"wheel"|"key", ...}` messages. Pointer
@@ -631,7 +712,7 @@ upgrade (HTTP 403).
 | `GET /api/auth/status`, `POST /api/auth/pair`, `POST /api/auth/show-code` | anyone, same-site only |
 | `GET /api/auth/code`, `POST /api/auth/code` (fresh code, ends a lockout), `GET /api/qr/pair`, `GET /api/qr/hotspot` | the kiosk only (403 otherwise) |
 | `GET /api/state` | kiosk, paired device, or a local program |
-| everything else: `POST /api/auth/forget`, `GET/PUT /api/config`, `POST /api/pair`, `POST /api/ap`, `GET /api/scan`, `GET /api/qr`, `POST /api/portal/*`, unknown paths (`/docs`, `/openapi.json`) | kiosk or paired device (401 otherwise; 403 from another site) |
+| everything else: `POST /api/auth/forget`, `GET/PUT /api/config`, `POST /api/pair`, `POST /api/ap`, `GET /api/scan`, `GET /api/qr`, `POST /api/portal/*`, `POST /api/kiosk/*`, unknown paths (`/docs`, `/openapi.json`) | kiosk or paired device (401 otherwise; 403 from another site) |
 | `WS /ws`, `WS /ws-remote` | kiosk or paired device; otherwise accepted and closed at once with code **4401** (from another site: refused, HTTP 403) |
 
 `GET /api/config` still gives `ap_passphrase` only to the kiosk, and never
@@ -692,9 +773,9 @@ cannot be read pairs nobody.
 from the TV's status screen (*Forget paired phones*) or from *Forget phones*
 on any paired phone's remote page, and `sudo piellybox-config forget-phones`
 empty the token file, the calling phone's token too. The TV's button is
-only on its status screen (`ts_connecting`); once the kiosk is on Jellyfin
-there is no way back to it (see README), so a lost phone is revoked from
-another paired phone or over SSH. Letting a paired phone forget phones
+on its status screen (`ts_connecting`, and the menu reached from Jellyfin
+with the return key, see [Return from Jellyfin](#return-from-jellyfin)); a
+lost phone can also be revoked from another paired phone or over SSH. Letting a paired phone forget phones
 grants nothing new: it can already do everything the TV can. The app also closes every WebSocket a
 token opened (code 4401); the CLI restarts the control app, which drops them
 too. A socket's token is checked again on every message it sends.
@@ -755,6 +836,9 @@ setup_ap:
   channel: 6                   # 2.4 GHz, 1-13
   auto_start: 60               # s without input before the hotspot starts itself; 0 = never
   idle_stop: 600               # s an unused hotspot stays up; 0 = never
+kiosk:
+  return_key: home             # TV-remote key: Jellyfin <-> PiellyBox menu
+  auto_return: 15              # s out of ready with Jellyfin shown; 0 = never
 known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 ```
 
@@ -776,6 +860,8 @@ known_networks: {}        # SSID → {password, last_used}; filled in by pairing
 | `setup_ap.ip` | `apconf.py` (interface address `/24`, dnsmasq DHCP range and gateway); control app (pairing URL / QR) |
 | `setup_ap.interface` | `apconf.py` (hostapd + dnsmasq `interface`, the device taken from NetworkManager) |
 | `setup_ap.channel` | `apconf.py` (hostapd `channel`) |
+| `kiosk.return_key` | control app: the TV-remote key that brings up the PiellyBox menu over Jellyfin and goes back from it — `home` (Root Menu, default), `back_long` (Back held 1 s; a short Back still goes to the page), `red`, `green`, `yellow`, `blue`; read at start (`piellybox-config set return_key …` restarts the app). See [Return from Jellyfin](#return-from-jellyfin) |
+| `kiosk.auto_return` | control app: seconds out of `ready` (other than `portal`, which returns at once) with Jellyfin on screen before the kiosk is sent to the PiellyBox screen; 0 = never (default 15) |
 | `known_networks` | control app: auto-connect to known networks in range; written when a network is paired |
 
 Who writes it: `install.sh` (creates it from the example, or from

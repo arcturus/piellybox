@@ -135,6 +135,16 @@ def _bool(v):
     return v if isinstance(v, bool) else None
 
 
+# kiosk.return_key values; the same tuple as input_bridge.RETURN_KEYS (a test
+# checks they agree; config.py imports nothing from the app)
+RETURN_KEYS = ("home", "back_long", "red", "green", "yellow", "blue")
+
+
+def _return_key(v: str):
+    v = v.strip().lower()
+    return v if v in RETURN_KEYS else None
+
+
 def _channel(v: str):
     try:
         n = int(v.strip())
@@ -161,6 +171,8 @@ _FIELDS = (
     ("setup_ap", "channel", "setup_ap_channel", _channel),
     ("setup_ap", "auto_start", "setup_ap_auto_start", _seconds),
     ("setup_ap", "idle_stop", "setup_ap_idle_stop", _seconds),
+    ("kiosk", "return_key", "kiosk_return_key", _return_key),
+    ("kiosk", "auto_return", "kiosk_auto_return", _seconds),
 )
 # fields where an explicitly empty value (`key:` or `key: ""`) means something
 # (off / none / keep the system's) instead of "use the default"
@@ -261,6 +273,12 @@ class Config:
     # the TV before they can use the control API (epic #1). false = the open
     # behaviour of earlier versions, for a trusted home network.
     require_pairing: bool = True
+    # remote key that brings the PiellyBox screens back from Jellyfin (and
+    # returns to it from the menu): input_bridge.RETURN_KEYS. "home" = Root Menu.
+    kiosk_return_key: str = "home"
+    # seconds the box may be out of `ready` while Jellyfin is on screen before
+    # the kiosk shows the PiellyBox screen that explains why; 0 = never
+    kiosk_auto_return: int = 15
     known_networks: dict[str, KnownNetwork] = field(default_factory=dict)
     # Not settings (excluded from comparisons):
     # problems found while loading, one line each (logged, shown on the TV)
@@ -334,7 +352,7 @@ class Config:
         c.ap_passphrase_source = "generated"  # until the file supplies one
         errors: list[str] = []
         sections: dict[str | None, dict] = {None: raw}
-        for name in ("tailscale", "setup_ap"):
+        for name in ("tailscale", "setup_ap", "kiosk"):
             sec = raw.get(name)
             if isinstance(sec, dict):
                 sections[name] = sec

@@ -10,6 +10,7 @@ Serves:
   /api/qr/hotspot  QR to join the setup hotspot (local kiosk only)
   /remote      phone touchpad/keyboard page, driven over /ws-remote
   /api/portal/{open,close}  show / leave a captive portal's sign-in page
+  /api/kiosk/{menu,jellyfin}  PiellyBox menu on the TV / back to Jellyfin
   /api/auth/*  phone pairing: the code on the TV -> a device token (epic #1)
   /health      liveness, always open
 
@@ -367,12 +368,21 @@ pointer = PointerRouter(cdp_port=int(os.environ.get("PIELLYBOX_CDP_PORT", "9222"
 
 # ---------------------------------------------------------------------------
 # Kiosk navigation: the control app can send the kiosk tab to another page
-# (a captive portal's sign-in page) and bring it back to its own UI.
+# (a captive portal's sign-in page) and bring it back to its own UI, from
+# Jellyfin too (epic #2: the return key, the phone, auto-return).
 # ---------------------------------------------------------------------------
 HOME_URL = f"http://127.0.0.1:{PORT}/"
 # True while the kiosk tab shows a captive portal's sign-in page instead of
 # the PiellyBox UI.
 _portal_open = False
+# True while the PiellyBox screens were asked for on purpose (return key,
+# phone): in `ready` the TV page then shows the status menu with "Back to
+# Jellyfin" instead of handing off to Jellyfin by itself. In memory only: a
+# control-app restart hands off again.
+_menu_open = False
+# monotonic time the state was first seen out of `ready` (None while ready):
+# the auto-return waits kiosk.auto_return seconds from here
+_not_ready_since: float | None = None
 _loop: asyncio.AbstractEventLoop | None = None
 
 
@@ -411,27 +421,137 @@ def _kiosk_elsewhere(url: str | None) -> bool:
     return urllib.parse.urlsplit(url).hostname not in ("127.0.0.1", "localhost")
 
 
-async def _portal_keeper_tick() -> None:
+async def _portal_keeper_tick() -> bool:
+    """One look at the portal side; True when it navigated the kiosk."""
     if _portal_open:
         # signed in, WiFi dropped, or another network picked: leave the page
         if sm.cur.state != State.PORTAL:
             await portal_close()
+            return True
     elif sm.cur.state == State.PORTAL:
         # a portal session expired while Jellyfin was on screen: bring the
         # PiellyBox UI back so the TV can say what is going on
         url = await asyncio.to_thread(pointer.cdp.current_url)
         if _kiosk_elsewhere(url) and not _portal_open:
             await pointer.cdp.navigate(HOME_URL)
+            return True
+    return False
+
+
+async def _auto_return_tick() -> bool:
+    """Jellyfin on screen while the box is out of `ready` (WiFi lost,
+    Tailscale down, home node gone): after kiosk.auto_return seconds of that,
+    show the PiellyBox screen that says what failed. Shorter blips (a poll or
+    two) leave Jellyfin alone. The menu flag stays off, so the TV page hands
+    off to Jellyfin again once the box is back in `ready`. True when it
+    navigated the kiosk."""
+    global _not_ready_since
+    state = sm.cur.state
+    if state == State.READY or _portal_open:
+        _not_ready_since = None
+        return False
+    now = time.monotonic()
+    if _not_ready_since is None:
+        _not_ready_since = now
+    wait = cfg.kiosk_auto_return
+    # the portal state has its own, immediate return (_portal_keeper_tick)
+    if not wait or state == State.PORTAL or now - _not_ready_since < wait:
+        return False
+    url = await asyncio.to_thread(pointer.cdp.current_url)
+    if not _on_jellyfin(url):
+        return False
+    log.info("box out of ready for %.0f s (%s) with Jellyfin on screen: "
+             "showing the PiellyBox screen", now - _not_ready_since, state.value)
+    return await pointer.cdp.navigate(HOME_URL)
 
 
 async def _portal_keeper() -> None:
-    """Keep the kiosk tab on the right page for the portal state."""
+    """Keep the kiosk tab on the right page: the portal state's sign-in page,
+    and the PiellyBox screen when the box is not ready (auto-return)."""
     while True:
         await asyncio.sleep(1.0)
         try:
-            await _portal_keeper_tick()
+            # one navigation per tick at most
+            if not await _portal_keeper_tick():
+                await _auto_return_tick()
         except Exception:  # noqa: BLE001
-            log.exception("portal keeper failed")
+            log.exception("kiosk keeper failed")
+
+
+def _on_jellyfin(url: str | None) -> bool:
+    """The kiosk shows a foreign page that is not a sign-in page we opened:
+    that is Jellyfin (the only other page the kiosk is sent to)."""
+    return _kiosk_elsewhere(url) and not _portal_open
+
+
+def return_action(key: str, *, portal_open: bool, url: str | None, state: State,
+                  menu_open: bool, return_key: str) -> str | None:
+    """What a pressed remote key does to the kiosk's page (pure).
+
+    "close_portal" (leave a sign-in page: Home, or the return key),
+    "menu" (Jellyfin -> the PiellyBox screens), "jellyfin" (the menu ->
+    Jellyfin), or None: the key goes to the page as usual. `url` is the
+    kiosk tab's URL (None: Chrome not answering -> let the key through).
+    """
+    if portal_open:
+        return "close_portal" if key in ("home", return_key) else None
+    if key != return_key or url is None:
+        return None
+    if _kiosk_elsewhere(url):
+        return "menu"
+    if state == State.READY:
+        # on the PiellyBox page: the menu, or the hand-off about to happen
+        return "jellyfin" if menu_open else "menu"
+    return None   # PiellyBox is already on screen, explaining a problem
+
+
+def _set_menu(on: bool) -> None:
+    global _menu_open
+    _menu_open = on
+
+
+async def kiosk_menu() -> bool:
+    """Show the PiellyBox screens (return key, phone). In `ready` they are
+    kept up as the menu (the flag); out of `ready` they already explain what
+    is wrong, so the flag stays off and the TV page hands off to Jellyfin by
+    itself once the box is back. False when Chrome's DevTools endpoint does
+    not answer: then nobody knows what the TV shows."""
+    if _portal_open:
+        return await portal_close()   # the portal screen is the PiellyBox one
+    url = await asyncio.to_thread(pointer.cdp.current_url)
+    if url is None:
+        log.warning("kiosk menu: Chrome's DevTools endpoint did not answer")
+        return False
+    was = _menu_open
+    if sm.cur.state == State.READY:
+        _set_menu(True)
+        sm._publish()   # an open TV page switches to the menu at once
+    if _kiosk_elsewhere(url) and not await pointer.cdp.navigate(HOME_URL):
+        _set_menu(was)
+        sm._publish()
+        log.warning("could not navigate the kiosk back to %s", HOME_URL)
+        return False
+    return True
+
+
+async def kiosk_jellyfin() -> bool:
+    """Leave the PiellyBox menu for Jellyfin. Only in `ready`: the TV page
+    then hands off by itself, exactly as after boot."""
+    if sm.cur.state != State.READY:
+        return False
+    _set_menu(False)
+    sm._publish()
+    return True
+
+
+async def _run_return(action: str) -> bool:
+    if action == "close_portal":
+        return await portal_close()
+    if action == "menu":
+        return await kiosk_menu()
+    if action == "jellyfin":
+        return await kiosk_jellyfin()
+    return False
 
 
 async def _adopt_kiosk_page() -> None:
@@ -557,19 +677,39 @@ async def _hotspot_keeper() -> None:
 def _key_sink(ev: input_bridge.KeyEvent) -> None:
     """Remote keys (CEC / phone) on their way to the browser.
 
-    While a sign-in page is on screen, Home leaves it; every other key goes to
-    the page so its form can be used.
+    Runs on a thread (the CEC pump, or asyncio.to_thread for the phone): it
+    may ask Chrome for the tab's URL. While a sign-in page is on screen, Home
+    (or the return key) leaves it and every other key goes to the page so its
+    form can be used. Otherwise the return key (kiosk.return_key) switches
+    between Jellyfin and the PiellyBox menu (return_action); everything else,
+    Back included, goes to the page.
     """
     _note_input()
-    if _portal_open and ev.key == "home":
-        if ev.pressed and _loop is not None:
-            asyncio.run_coroutine_threadsafe(portal_close(), _loop)
-        return
+    rk = cfg.kiosk_return_key
+    if ev.key in ("home", rk):
+        if not ev.pressed:
+            if _portal_open:
+                return
+        else:
+            url = None if _portal_open else pointer.cdp.current_url()
+            act = return_action(ev.key, portal_open=_portal_open, url=url,
+                                state=sm.cur.state, menu_open=_menu_open,
+                                return_key=rk)
+            if act:
+                if _loop is not None:
+                    asyncio.run_coroutine_threadsafe(_run_return(act), _loop)
+                return
+    if ev.key == "back_long":
+        # a long Back that had nothing to switch: still a Back for the page
+        ev = input_bridge.KeyEvent("back", ev.pressed)
     input_bridge.inject_xdotool(ev)
 
 
-# input bridge: CEC on the Pi; inert in dev (no cec-client)
-bridge = input_bridge.InputBridge(sink=_key_sink)
+# input bridge: CEC on the Pi; inert in dev (no cec-client). With the return
+# key "back_long", short and long presses of Back are told apart first.
+bridge = input_bridge.InputBridge(
+    sink=_key_sink,
+    long_key="back" if cfg.kiosk_return_key == "back_long" else None)
 bridge.set_backend(input_bridge.CECBackend())
 
 
@@ -579,6 +719,8 @@ def _snap(d: dict) -> dict:
     notice), and whether a network change is in flight (watchdog)."""
     snap = dict(d)
     snap["portal_open"] = _portal_open
+    snap["menu_open"] = _menu_open
+    snap["return_key"] = cfg.kiosk_return_key
     snap["home_node"] = home_node()
     snap["config_errors"] = list(cfg.errors)
     snap["wifi_busy"] = _wifi_busy()
@@ -1058,6 +1200,17 @@ async def handle_action(raw: str) -> dict | None:
         if not await portal_open():
             return {"notice": "Could not open the sign-in page on this screen."}
         return None
+    if t == "jellyfin":
+        # "Back to Jellyfin" on the menu: this page hands off on the next state
+        if not await kiosk_jellyfin():
+            return {"notice": "Jellyfin can't be reached right now."}
+        return None
+    if t == "menu":
+        await kiosk_menu()
+        return None
+    if t in ("connect", "rescan"):
+        # a network change: once the box is ready again, go on to Jellyfin
+        _set_menu(False)
     if t == "connect" and msg.get("ssid"):
         ssid = str(msg["ssid"])
         seen = next((a for a in wifi.last_scan if a.ssid == ssid), None)
@@ -1138,6 +1291,27 @@ async def api_portal_close() -> JSONResponse:
     ok = await portal_close()
     return JSONResponse({"ok": ok, "portal_open": _portal_open},
                         status_code=200 if ok else 502)
+
+
+# ---------------------------------------------------------------------------
+# Return from Jellyfin (epic #2): the PiellyBox menu on the TV, and back.
+# Same access rule as every other API route (_deny: kiosk or paired phone);
+# they navigate the kiosk no further than /api/portal/* already does.
+# ---------------------------------------------------------------------------
+@app.post("/api/kiosk/menu")
+async def api_kiosk_menu() -> JSONResponse:
+    ok = await kiosk_menu()
+    return JSONResponse({"ok": ok, "menu_open": _menu_open},
+                        status_code=200 if ok else 502)
+
+
+@app.post("/api/kiosk/jellyfin")
+async def api_kiosk_jellyfin() -> JSONResponse:
+    ok = await kiosk_jellyfin()
+    body = {"ok": ok, "menu_open": _menu_open}
+    if not ok:
+        body["error"] = "the box is not ready (Jellyfin not reachable)"
+    return JSONResponse(body, status_code=200 if ok else 409)
 
 
 @app.get("/api/qr")
@@ -1529,6 +1703,12 @@ async def _remote_event(msg: dict, raw: str) -> bool:
         if msg.get("action") == "close":
             return await portal_close()
         return await portal_open()
+    if t == "kiosk":
+        # {"type":"kiosk","action":"menu"|"jellyfin"}: the PiellyBox menu on
+        # the TV, and back to Jellyfin from it (epic #2)
+        if msg.get("action") == "jellyfin":
+            return await kiosk_jellyfin()
+        return await kiosk_menu()
     if t == "wheel":
         # scroll at the tracked cursor position: the phone pad's own
         # coordinates are not screen coordinates

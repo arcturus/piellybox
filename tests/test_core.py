@@ -120,8 +120,9 @@ def test_cec_parse_ignores_everything_but_received_key_frames():
     assert p("TRAFFIC: [            1695]\t>> 04:46") is None          # give OSD name
     assert p("TRAFFIC: [            9332]\t<< 40:44:01") is None       # we never press
     assert p("waiting for input") is None
-    # a pressed frame with a code we don't map (colour key F1/blue)
-    assert p("TRAFFIC: [ 1]\t>> 04:44:71") is None
+    # a pressed frame with a code we don't map (F5; the colour keys F1-F4 are
+    # mapped since the return key can be one of them)
+    assert p("TRAFFIC: [ 1]\t>> 04:44:75") is None
 
 
 def test_cec_ui_command_map():

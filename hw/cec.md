@@ -21,8 +21,10 @@ The TV's own remote drives the Pi over the HDMI cable. No extra hardware.
    the TV's input was switched away and back. **Side effect: when the box
    starts (or cec-client restarts) the TV switches to the box's input.**
 5. `CECBackend.parse_line()` (`src/control_app/input_bridge.py`) turns the
-   received frames into keys (`CEC_UI_COMMANDS`), and `xdotool` types them into
-   the kiosk's X session, so Chromium sees ordinary keystrokes.
+   received frames into keys (`CEC_UI_COMMANDS`), the control app takes out
+   the [return key](#return-key-from-jellyfin-to-the-piellybox-menu) when it
+   has something to switch, and `xdotool` types the rest into the kiosk's X
+   session, so Chromium sees ordinary keystrokes.
 
 ## Enable CEC on the TV
 
@@ -69,8 +71,8 @@ on screen: `sudo -u piellybox DISPLAY=:0 xdotool key Down`.
 |---|---|---|---|
 | `00` | Select | select | Return |
 | `01` `02` `03` `04` | Up, Down, Left, Right | up/down/left/right | Up/Down/Left/Right |
-| `09` | Root Menu | home | Home |
-| `0D` | Exit | back | Escape |
+| `09` | Root Menu | home | Home — the default return key: not typed while it switches to/from the PiellyBox menu |
+| `0D` | Exit | back | Escape (always; with `return_key: back_long` a press held 1 s is the return key instead) |
 | `91` | Return (Samsung vendor code) | back | Escape |
 | `2B` | Enter | enter | Return |
 | `35` | Display Information | info | F1 |
@@ -78,17 +80,45 @@ on screen: `sudo -u piellybox DISPLAY=:0 xdotool key Down`.
 | `48` `49` | Rewind, Fast forward | rewind/fastforward | XF86AudioRewind/Forward |
 | `4B` `4C` | Forward, Backward | next/previous | XF86AudioNext/Prev |
 | `20`–`29` | Numbers 0–9 | 0–9 | 0–9 |
+| `71` `72` `73` `74` | F1 (Blue), F2 (Red), F3 (Green), F4 (Yellow) | blue/red/green/yellow | never typed; only used as the return key |
 
 Other codes are ignored; add them to `CEC_UI_COMMANDS` as TVs turn out to
 send them. Which keys a TV forwards varies: arrows and Select almost always;
 Back, Home and the media keys depend on the brand, and some TVs keep keys
 (often Home) for their own menus.
 
+## Return key: from Jellyfin to the PiellyBox menu
+
+One key switches the TV from Jellyfin to the PiellyBox menu (status, *Re-pick
+network*, *Edit server*, *Diagnostics*, …) and back. It is set in
+`config.yaml` as `kiosk.return_key`:
+
+| `return_key` | Key | Notes |
+|---|---|---|
+| `home` (default) | Root Menu (`09`), the remote's Home key on TVs that pass it on | many TVs keep Home for their own menu |
+| `back_long` | Back / Exit (`0D`, Samsung `91`) held for 1 s | a short Back still goes to Jellyfin, sent when the key is let go instead of when it is pressed. Needs the TV to send the *released* frame (`>> 04:45`), as the Sony below does; a TV that repeats the pressed frame while the key is held gets the menu after 1 s without letting go |
+| `red` `green` `yellow` `blue` | the colour keys (`72` `73` `74` `71`) | for TVs that keep Home and Back to themselves; these keys are not typed into Jellyfin |
+
+```bash
+sudo piellybox-config set return_key back_long    # then the app restarts
+```
+
+Plain Back is never the return key: Jellyfin needs it. On the PiellyBox menu,
+Back (and the return key) go back to Jellyfin. To find out what your TV
+sends, watch the traffic as above and press Home, Back (short and held) and
+a colour key: a key that prints no `>> 04:44:…` line never reaches the box.
+The phone remote's *PiellyBox menu* button works whatever the TV sends.
+
+**Not verified on hardware:** none of the three has been tried on a real TV
+yet. The Sony below sent arrows and Select; whether it passes on Root Menu,
+Back (and its release) or the colour keys has not been captured. Please
+record what your TV does in the table below.
+
 ## Tested TVs
 
 | TV | Arrows + Select frames | Back | Home | Media keys | Notes |
 |---|---|---|---|---|---|
-| Sony BRAVIA (software v8.587-1000-1.200-1; model number not recorded) | received (`01`–`04`, `00`); arrows and OK work in Jellyfin (TV display mode), also after a reboot | not seen in the first capture | not tested | not tested | keys reach the box only while it is the active source — the app's `as` at start covers that (the TV switches to the box when it boots) |
+| Sony BRAVIA (software v8.587-1000-1.200-1; model number not recorded) | received (`01`–`04`, `00`); arrows and OK work in Jellyfin (TV display mode), also after a reboot | not seen in the first capture | not tested (so the return key is not verified on it) | not tested | keys reach the box only while it is the active source — the app's `as` at start covers that (the TV switches to the box when it boots). Released frames (`04:45`) arrive |
 
 Please add a row for your TV (model, which keys arrive, anything odd).
 
@@ -107,6 +137,7 @@ focus, so Left/Right and OK seem to do nothing.
   (`setup_ap.auto_start`), and a phone can set up the WiFi from there. Any CEC
   key that reaches the box restarts that countdown. Not yet verified on
   hardware.
-- Back/Home do not return from Jellyfin to the PiellyBox screens (#2).
+- The way back from Jellyfin to the PiellyBox menu depends on which keys the
+  TV forwards: see [Return key](#return-key-from-jellyfin-to-the-piellybox-menu).
 - The kiosk must run under X11 for `xdotool`; `piellybox-kiosk.service` starts
   a bare Xorg (`xinit`, display `:0`) with Chromium as its only client.

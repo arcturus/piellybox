@@ -64,5 +64,17 @@ setup_ap:
   # has joined, stops after 2 minutes (or this, if shorter).
   idle_stop: 600
 
+# The TV: getting from Jellyfin back to the PiellyBox screens.
+kiosk:
+  # TV-remote key that brings up the PiellyBox menu over Jellyfin (and goes
+  # back to Jellyfin from it): home (Root Menu), back_long (hold Back for a
+  # second; a short Back still goes to Jellyfin), red, green, yellow or blue.
+  # Which keys a TV passes on over HDMI-CEC varies: see hw/cec.md.
+  return_key: home
+  # Seconds the box may be out of "ready" (WiFi lost, Tailscale or the home
+  # node down) while Jellyfin is on screen before the TV switches to the
+  # PiellyBox screen that says what is wrong. 0 = never.
+  auto_return: 15
+
 # Populated automatically as you pair networks (SSID -> password + last_used).
 known_networks: {}

@@ -58,6 +58,8 @@
   .btn{background:#1a2532;border:1px solid var(--line);border-radius:1.2vh;
     padding:1.8vh 2.4vw;font-size:2.8vh;color:var(--txt)}
   .btn.sel{border-color:var(--acc);box-shadow:0 0 0 .3vh var(--acc)}
+  .btn.hide{display:none}
+  .status .hint{text-align:left;margin-top:0}
 
   /* error */
   .err{align-items:center;justify-content:center;text-align:center}
@@ -176,12 +178,15 @@
     <div class="card"><span class="dot" id="d-home"></span><span class="lbl">Home node <span id="l-home" style="color:var(--dim)"></span></span><span class="val" id="v-home">—</span></div>
     <div class="card"><span class="dot" id="d-jf"></span><span class="lbl">Jellyfin</span><span class="val" id="v-jf">—</span></div>
     <div class="actions">
+      <!-- only in the menu (state ready, opened on purpose): epic #2 -->
+      <div class="btn hide" data-act="jellyfin" id="btn-jf">Back to Jellyfin</div>
       <div class="btn" data-act="repick">Re-pick network</div>
       <div class="btn" data-act="server">Edit server</div>
       <div class="btn" data-act="diag">Diagnostics</div>
       <div class="btn" data-act="pairphone">Pair a phone</div>
       <div class="btn" data-act="forget">Forget paired phones</div>
     </div>
+    <div class="hint" id="status-hint"></div>
   </section>
 
   <section id="error" class="screen err">
@@ -241,6 +246,7 @@
   <section id="ready" class="screen ready">
     <div class="big">Launching Jellyfin…</div>
     <div class="sub" style="margin-top:2vh;color:var(--dim)">This screen hands off to your library.</div>
+    <div class="sub" style="margin-top:2vh;color:var(--dim)" id="ready-hint"></div>
   </section>
 
 </div>
@@ -310,15 +316,18 @@ document.addEventListener('keydown', e=>{
   else if(k==='ArrowLeft'){ if(onPortal()) move(-1); }
   else if(k==='ArrowRight'){ if(onPortal()) move(1); }
   else if(k==='Enter'||k===' '){ activate(); e.preventDefault(); }
-  else if(k==='Escape'){ goHome(); }
+  // Back on the menu returns to Jellyfin; elsewhere it leaves a held picker
+  else if(k==='Escape'){ if(onMenu()) doAct('jellyfin'); else goHome(); }
 });
-// the "status" screen (with the action buttons) is shown while ts_connecting
-function onStatus(){ return !!state && state.state==='ts_connecting' && !state.ap_on; }
+// the "status" screen (with the action buttons) is shown while ts_connecting,
+// and as the menu: in ready, after the return key / phone asked for it (#2)
+function onMenu(){ return !!state && state.state==='ready' && !!state.menu_open && !state.ap_on; }
+function onStatus(){ return !!state && (state.state==='ts_connecting' || onMenu()) && !state.ap_on; }
 // the "portal" screen: WiFi is up but the network wants a sign-in first
 function onPortal(){ return !!state && state.state==='portal' && !state.ap_on; }
 // which action-row screen is up, if any
 function actScreen(){ return onStatus()?'status' : onPortal()?'portal' : null; }
-function actBtns(scr){ return document.querySelectorAll('#'+scr+' .actions .btn'); }
+function actBtns(scr){ return document.querySelectorAll('#'+scr+' .actions .btn:not(.hide)'); }
 function move(d){
   if(state && state.state==='wifi_needed'){
     if(!nets.length) return;            // (x % 0) is NaN and would stick
@@ -349,11 +358,17 @@ function renderActs(scr){
   actBtns(scr).forEach((b,i)=>b.classList.toggle('sel', i===actSel[scr]));
 }
 // phone-as-mouse: action buttons are clickable too (same as OK key)
-['status','portal'].forEach(scr=>actBtns(scr).forEach((b,i)=>{
-  b.onclick=()=>{ actSel[scr]=i; renderActs(scr); doAct(b.dataset.act); };
+['status','portal'].forEach(scr=>document.querySelectorAll('#'+scr+' .actions .btn').forEach(b=>{
+  b.onclick=()=>{
+    const i=[...actBtns(scr)].indexOf(b);   // hidden buttons shift the others
+    if(i>=0){ actSel[scr]=i; renderActs(scr); }
+    doAct(b.dataset.act);
+  };
 }));
 async function doAct(a){
   if(a==='repick'){ wsSend({type:'rescan'}); }
+  // the server clears the menu flag; the next state message hands off
+  else if(a==='jellyfin'){ wsSend({type:'jellyfin'}); }
   // on success the server navigates this tab away; on failure it sends {notice}
   else if(a==='portal'){ wsSend({type:'portal_open'}); }
   else if(a==='recheck'){ wsSend({type:'retry'}); }
@@ -580,6 +595,19 @@ function notice(text){
   if(text) _noticeT=setTimeout(()=>{ $('#portal-note').textContent=''; }, 6000);
 }
 
+// the remote key that switches between Jellyfin and this menu
+// (kiosk.return_key in config.yaml), as the TV says it
+const RETURN_KEY_TEXT={home:'Home (Root Menu)', back_long:'Back (held for a second)',
+  red:'the red key', green:'the green key', yellow:'the yellow key', blue:'the blue key'};
+function returnKeyText(){ return RETURN_KEY_TEXT[(state&&state.return_key)||'home']||'Home'; }
+// the status screen as a menu (ready) or as the "waiting for home" screen
+function renderMenu(){
+  const menu=onMenu();
+  $('#btn-jf').classList.toggle('hide', !menu);
+  $('#status-hint').textContent=menu?
+    'Back, or '+returnKeyText()+' on the TV remote, returns to Jellyfin \u00b7 \u2191\u2193 to select \u00b7 OK to choose':'';
+}
+
 let _lastKey='';
 function onState(s){
   // pointer position rides on its own {rptr} messages; keep it across states
@@ -587,7 +615,7 @@ function onState(s){
   state=s;
   // poll ticks re-send the same screen with fresh dots: don't re-scan / reload
   // the QR / reset the list selection unless the screen actually changed
-  const key=s.state+'|'+(s.ssid||'')+'|'+(s.ap_on?1:0);
+  const key=s.state+'|'+(s.ssid||'')+'|'+(s.ap_on?1:0)+'|'+(s.menu_open?1:0);
   const same=(key===_lastKey); _lastKey=key;
   if(same){
     renderBanner(); renderCfgNote();
@@ -610,15 +638,21 @@ function onState(s){
   if(s.state==='splash'){ show('splash'); $('#splash-msg').textContent= s.ssid?('Connecting to '+s.ssid):'Scanning for known networks…'; }
   else if(s.state==='wifi_scan'){ show('splash'); $('#splash-msg').textContent='Looking for a network…'; }
   else if(s.state==='wifi_needed'){ show('wifi'); loadNets(); }
-  else if(s.state==='ts_connecting'){ show('status'); renderStatus(); renderActs('status'); }
+  else if(s.state==='ts_connecting'){ show('status'); renderMenu(); renderStatus(); actSel.status=0; renderActs('status'); }
   else if(s.state==='portal'){ showPortal(); }
+  else if(s.state==='ready' && s.menu_open){
+    // opened on purpose (return key / phone): stay until the user acts;
+    // "Back to Jellyfin" comes first and is selected
+    show('status'); renderMenu(); renderStatus(); actSel.status=0; renderActs('status');
+  }
   else if(s.state==='ready'){
     show('ready'); renderStatus();
+    $('#ready-hint').textContent='Press '+returnKeyText()+' on the TV remote to stay on PiellyBox';
     // PIELLYBOX_DEMO_HOLD: stay on the handoff screen (demos/presentations)
     if(window.JB_DEMO_HOLD){ return; }
     setTimeout(()=>{
       const url=(state&&state.jellyfin_url)||_server;   // empty would just reload us in a loop
-      if(state&&state.state==='ready'&&url) location.href=url;
+      if(state&&state.state==='ready'&&!state.menu_open&&url) location.href=url;
     }, 1200);
   }
   else if(s.state==='error'){
@@ -655,7 +689,7 @@ function connect(){
     const m=JSON.parse(e.data);
     if(m.rptr && state){ state.px=m.rptr[0]; state.py=m.rptr[1]; }
     if(m.state) onState(m.state);
-    if(m.notice) notice(String(m.notice));
+    if(m.notice){ if(onPortal()) notice(String(m.notice)); else toast(String(m.notice)); }
     if(m.pair) onPair(m.pair);
   };
   ws.onopen=()=>{ _lastKey=''; };

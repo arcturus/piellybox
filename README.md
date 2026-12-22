@@ -178,7 +178,8 @@ Every state below is a real capture from the running kiosk (QEMU dev VM, 1024×7
 **Status screen** — shown while WiFi is up and the Tailscale/Jellyfin link is
 still coming up. Once PiellyBox holds a tailnet IP, the top banner shows the
 configured Jellyfin URL + this device's tailnet IP until the handoff to Jellyfin.
-(There is no way back to this screen from inside Jellyfin yet.)
+From Jellyfin, Home on the TV remote (or the phone remote's *PiellyBox menu*
+button) brings this screen back as a menu with *Back to Jellyfin*.
 ![status with banner](docs/screenshots/status.png)
 
 **Error screen** — shown after 60 s stuck, with the failing step named; OK retries.
@@ -334,9 +335,17 @@ Current behaviour, stated plainly, and what would change it:
   phone can do everything the TV can. Pairing is not yet tried on a real
   phone or Pi. *Future:* TLS, per-device revocation (today it is all
   phones at once).
-- **No way back from Jellyfin.** Once the kiosk has navigated to Jellyfin it
-  stays there; Back/Home on the remote does not return to the PiellyBox
-  screens. *Future:* a way back to the status screen.
+- **Back from Jellyfin: built, not yet tried on a TV.** Home (CEC *Root
+  Menu*) on the TV remote, or a button on the phone remote, brings up the
+  PiellyBox menu over Jellyfin and goes back again; Back stays Jellyfin's.
+  When the connection drops for 15 s while Jellyfin is on screen, the TV
+  shows the PiellyBox screen that explains it
+  ([`docs/usage.md`](docs/usage.md#getting-back-to-the-piellybox-menu-from-jellyfin)).
+  Not yet run on a Pi or a real TV: whether the one TV tried so far (a Sony
+  BRAVIA) passes Root Menu on over HDMI-CEC is unknown; for TVs that do not,
+  `kiosk.return_key` can be a held Back or a colour key, also unverified.
+  Playback is not paused first (leaving Jellyfin stops it). *Future:*
+  verification on real TVs.
 - **Captive-portal WiFi: handled for plain web sign-in pages, not yet
   verified on a real one.** The box detects a network that needs a
   click-through page (hotels, cafés), shows that page on the TV and continues

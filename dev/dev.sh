@@ -13,6 +13,7 @@
 #   test            pytest on host, and in the guest when the VM is up
 #   pdf             regenerate docs/PiellyBox-README.pdf from README.md
 #   portal-shots    recapture the captive-portal screenshots (simulated portal)
+#   return-shots    recapture the back-from-Jellyfin screenshots (menu, auto-return)
 #   tunnel [off]    manage the host 18080 -> guest 8080 phone-UI tunnel
 #   logs [-n N]     tail the control-app log in the guest
 #   clean           free guest disk (journal, apt/pip caches)
@@ -101,6 +102,9 @@ pdf)
 portal-shots)
   PY=python3; [ -x "$ROOT/.venv-dev/bin/python" ] && PY="$ROOT/.venv-dev/bin/python"
   "$PY" "$ROOT/dev/portal_shots.py" "$@" ;;
+return-shots)
+  PY=python3; [ -x "$ROOT/.venv-dev/bin/python" ] && PY="$ROOT/.venv-dev/bin/python"
+  "$PY" "$ROOT/dev/return_shots.py" "$@" ;;
 tunnel)
   if [ "${1:-on}" = "off" ]; then
     pkill -f "ssh .*-p 2222 .*-L 18080" 2>/dev/null && echo ">> tunnel stopped" || echo "(no tunnel running)"

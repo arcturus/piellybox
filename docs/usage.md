@@ -313,6 +313,8 @@ Two ways to change a setting:
    | `ap_auto_start` | `setup_ap.auto_start` | seconds without any input on the picker / a WiFi error screen before the hotspot starts by itself; `0` = never (default 60) |
    | `ap_idle_stop` | `setup_ap.idle_stop` | seconds an unused hotspot stays up before the box looks for networks again; `0` = until cancelled (default 600) |
    | `portal_probe_url` | `portal_probe_url` | captive-portal check: a plain `http://` URL that answers `204 No Content` (`https://` is rejected); `""` turns detection off. Not asked by `setup` |
+   | `return_key` | `kiosk.return_key` | TV-remote key from Jellyfin to the PiellyBox menu and back: `home` (default), `back_long`, `red`, `green`, `yellow`, `blue` ([Getting back to the PiellyBox menu](#getting-back-to-the-piellybox-menu-from-jellyfin)). Not asked by `setup` |
+   | `auto_return` | `kiosk.auto_return` | seconds without a connection while Jellyfin is on screen before the TV shows the PiellyBox screen; `0` = never (default 15). Not asked by `setup` |
 
    `show` also prints `ts_hostname` (`tailscale.hostname`), which has no `set`
    key. Phone pairing (`require_pairing`) has its own commands:
@@ -329,8 +331,8 @@ Two ways to change a setting:
 
 When changes take effect:
 
-- `jellyfin_url`, `home_node`, the auth key, `portal_probe_url` — when the
-  control app restarts.
+- `jellyfin_url`, `home_node`, the auth key, `portal_probe_url`, `kiosk.*` —
+  when the control app restarts.
 - Hotspot settings (`setup_ap.*`, and `wifi_country` for the hotspot) — **the
   next time the hotspot starts**; what the TV shows is read when the control
   app starts.
@@ -357,16 +359,83 @@ mode* to **TV**, or the arrows only scroll the page.
 | ↑ / ↓ | Navigate lists (WiFi picker, status actions) |
 | ← / → | Move between the actions on the "This WiFi needs sign-in" screen |
 | OK / Select | Choose / confirm; retry on the error screen |
-| Back / Exit | Leave the re-pick picker; cancel phone pairing |
+| Back / Exit | Leave the re-pick picker; cancel phone pairing; on the PiellyBox menu: back to Jellyfin. In Jellyfin: Jellyfin's own Back |
 | (nothing, 60 s) | On the picker while offline: the phone setup hotspot starts by itself |
 | Home | Leave a network's sign-in page and return to the PiellyBox screen |
+| Home (the *return key*) | In Jellyfin: open the PiellyBox menu. On the menu: back to Jellyfin |
 
-Once Jellyfin has opened, Back/Home does **not** return to the PiellyBox UI
-(not implemented — the box lands in Jellyfin and stays there). Your Jellyfin
-login is kept across reboots: the kiosk's Chromium uses a persistent profile,
-not incognito.
+Your Jellyfin login is kept across reboots: the kiosk's Chromium uses a
+persistent profile, not incognito.
 
-**Status screen** — shown while WiFi is up and the home link is coming up:
+### Getting back to the PiellyBox menu from Jellyfin
+
+After a boot the box goes straight to Jellyfin, as before. To reach the
+status screen, *Re-pick network*, *Edit server* or *Diagnostics* while
+Jellyfin is on the TV:
+
+- **TV remote:** press **Home** (the key the TV sends as *Root Menu*). The
+  TV shows the PiellyBox menu: the status dots and *Back to Jellyfin*,
+  *Re-pick network*, *Edit server*, *Diagnostics*, *Pair a phone*, *Forget
+  paired phones*. It stays up until you choose something.
+- **Phone remote:** tap **⌂ PiellyBox menu on the TV** under the page's
+  header (or **Home** on the ✚ Pad). While the box is not connected the
+  button only brings the PiellyBox screen back to the TV, if Jellyfin is
+  still on it: that screen already says what is wrong, and the box goes on
+  to Jellyfin by itself once the connection is back.
+
+![the PiellyBox menu over Jellyfin, Back to Jellyfin selected](screenshots/menu.png)
+
+<img src="screenshots/remote-menu.png" alt="phone remote with the PiellyBox menu button" width="300">
+
+*Dev-environment captures (`bash dev/dev.sh return-shots`: fake WiFi and
+Tailscale, a stand-in for Jellyfin, Home sent through the fake cec-client),
+not a real TV.*
+
+Back to Jellyfin: **Back** or **Home** on the TV remote, OK on **Back to
+Jellyfin**, or **▶ Back to Jellyfin on the TV** on the phone. Jellyfin
+should open still logged in (the kiosk keeps its browser profile); not
+verified on a Pi yet. Pressing Home while "Launching Jellyfin…" is on screen keeps
+the menu instead. *Re-pick network* ends the menu: once the box is connected
+again it goes on to Jellyfin by itself. Leaving Jellyfin stops whatever is
+playing; where it resumes is up to Jellyfin.
+
+Plain **Back** is never taken: inside Jellyfin it is always Jellyfin's Back.
+
+**If Home does nothing in Jellyfin:** many TVs keep Home for their own menu
+and never pass it to the box. Pick another key in `config.yaml`
+(`kiosk.return_key`), for example:
+
+```bash
+sudo piellybox-config set return_key back_long   # hold Back for a second
+sudo piellybox-config set return_key red         # or green / yellow / blue
+sudo piellybox-config set return_key home        # the default again
+```
+
+With `back_long`, a short Back still reaches Jellyfin (it is sent when you let
+go of the key); holding it for about a second opens the menu, and from the
+menu goes back. [`hw/cec.md`](../hw/cec.md) shows how to see which keys your
+TV sends. The phone button works whatever the key. **Not verified on a real
+TV yet:** whether a Sony BRAVIA (the one TV tried so far) or any other TV
+sends Root Menu, a held Back or the colour keys to the box.
+
+**When the connection drops while Jellyfin is on screen** (WiFi lost,
+Tailscale down, the home server off): after `kiosk.auto_return` seconds
+(default 15) of that, the TV switches from Jellyfin to the PiellyBox screen
+that says what is wrong — the status screen, the WiFi picker or the error
+screen. A drop shorter than that (one missed check) leaves Jellyfin alone.
+When the connection is back, the box goes back to Jellyfin by itself.
+`sudo piellybox-config set auto_return 0` turns this off (Jellyfin then stays
+on screen, showing its own errors); a hotel sign-in page that comes back
+still switches at once. Not verified on a Pi yet.
+
+![the status screen the TV returns to when Jellyfin stops answering](screenshots/auto-return.png)
+
+*Dev-environment capture: the Jellyfin stand-in stopped answering `/health`;
+15 s later the box left it for this screen by itself.*
+
+**Status screen** — shown while WiFi is up and the home link is coming up,
+and as the PiellyBox menu (with *Back to Jellyfin* first) when you return
+from Jellyfin:
 
 ```
 PiellyBox
@@ -531,12 +600,15 @@ code.
 at the top of the remote page on any paired phone, *Forget paired phones* on
 the TV's status screen, or `sudo piellybox-config forget-phones` over SSH.
 Every phone must pair again, the one you used too; open remotes are cut off
-at once. The TV's button is only on its status screen, which shows while the
-box connects to home: once the TV is on Jellyfin, use a phone or SSH.
+at once. The TV's button is on its status screen: from Jellyfin, open the
+PiellyBox menu first (Home on the TV remote), or use a phone or SSH.
 
 - **Touchpad** — drag to move the cursor (an orange dot on the TV shows exactly
   where you're pointing), tap to click, mouse wheel or the *Scroll* button for
   scroll; *Click* / *Right* buttons click at the cursor.
+- **⌂ PiellyBox menu on the TV** / **▶ Back to Jellyfin on the TV** — the
+  button under the header switches the TV between Jellyfin and the PiellyBox
+  menu (see [Getting back to the PiellyBox menu](#getting-back-to-the-piellybox-menu-from-jellyfin)).
 - **✚ Pad** button — swaps the touchpad for a D-pad: ▲ ▼ ◀ ▶, **OK**,
   **Back** and **Home**, the same keys as the TV remote. Hold an arrow to
   repeat; the phone vibrates on each press (Android). *🖱 Touch* brings the
