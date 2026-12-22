@@ -31,15 +31,25 @@ linked issues.
   passphrase, `piellyboxsetup`. Anyone nearby while the hotspot is up can
   join it and reach the unauthenticated API. An empty passphrase makes the
   hotspot open.
-- **Secrets can end up in the system log, and the sudo rules are broad**
-  ([#17]). The app runs as the unprivileged `piellybox` user and makes network
-  changes with `sudo -n`. WiFi passwords and the Tailscale auth key are passed
-  on the command line, and sudo logs commands by default, so they can appear
-  in plain text in the journal / auth log. The sudoers file `install.sh`
-  writes uses wildcards (for example for `tailscale up` and `nmcli`), so any
-  process running as `piellybox` — which includes the kiosk's Chromium — can
-  run those commands with arguments of its choosing, which can amount to
-  root.
+- **Secrets and sudo rules** ([#17]). The app runs as the unprivileged
+  `piellybox` user and makes network changes with `sudo -n`. WiFi passwords
+  and the Tailscale auth key are no longer passed on a command line: the app
+  hands them to two root-owned wrapper scripts on standard input, and the
+  wrappers give them to `nmcli` / `tailscale` in a short-lived root-only file
+  (see the privileges part of [`docs/architecture.md`](docs/architecture.md)).
+  The sudoers file `install.sh` writes has no wildcards: besides the exact
+  hotspot `systemctl` lines and `nmcli radio wifi on`, it allows only the
+  wrappers, which refuse any operation, option or extra argument the app does
+  not use (no `tailscale up --ssh`, no other tailnet settings, no
+  `passwd-file` of the caller's choosing). It also turns off sudo's logging of
+  the `piellybox` user's allowed commands. Still true: anything running as
+  `piellybox` — which includes the kiosk's Chromium — can use those same
+  operations (join a WiFi network, delete a WiFi profile, take Tailscale down
+  or up, and log a box that is not logged in into a tailnet with a key of its
+  choosing); the kiosk does not run as its own user yet. Boxes
+  installed before this change keep the old sudoers file and passwords
+  already logged until `install.sh` is run again and the old logs rotate out.
+  Not yet verified on a real Pi.
 - **Secrets in the config file.** `/etc/piellybox/config.yaml` holds the
   Tailscale auth key until it has been used (it is then cleared) and saved
   WiFi passwords. Protect the SD card and SSH access accordingly; with the
