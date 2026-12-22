@@ -687,7 +687,8 @@ def test_wifi_connect_reuses_saved_profile(monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(w, "_run_priv", priv)
     assert w.connect("Home", "pw") is True
-    assert calls == [("nmcli", "connection", "up", "id", "Home")]  # no delete/recreate
+    from wifi import nm_wrapper
+    assert calls == [(nm_wrapper(), "up", "Home")]  # no delete/recreate
 
 
 def test_piellybox_config_restarts_the_app_on_a_box_with_many_units(tmp_path):

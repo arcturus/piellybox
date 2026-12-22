@@ -327,8 +327,11 @@ def test_install_without_any_country_sets_none(tmp_path):
 
 
 def test_install_allows_the_unsaved_profile_command():
+    # "remember" off goes through the nmcli wrapper (`connect nosave …`), which
+    # sudoers allows instead of nmcli wildcards (epic #17, tests/test_privileges.py)
     src = (ROOT / "scripts/install.sh").read_text()
-    assert "/usr/bin/nmcli connection add save no *" in src
+    assert "/usr/local/lib/piellybox/piellybox-nm" in src
+    assert "nmcli connection add" not in src
 
 
 def test_example_leaves_the_country_to_the_system():
@@ -344,7 +347,7 @@ def test_example_leaves_the_country_to_the_system():
 def W(monkeypatch):
     from wifi import WifiManager
     w = WifiManager()
-    w.runs, w.privs = [], []
+    w.runs, w.privs, w.inputs = [], [], []
     w.profile_list = "preconfigured:802-11-wireless\nWired:802-3-ethernet\n"
     w.profile_ssids = {"preconfigured": "Home"}
     w.priv_rc = {}  # command prefix tuple -> returncode
@@ -362,8 +365,14 @@ def W(monkeypatch):
             return cp(cmd, 0, "no:Other\nyes:Home\n")
         return cp(cmd, 0, "")
 
-    def priv(*cmd, timeout=30):
+    from wifi import nm_wrapper
+
+    def priv(*cmd, timeout=30, input=None):
+        # the nmcli wrapper's path is shown as "NM" in the assertions below
+        if cmd and cmd[0] == nm_wrapper():
+            cmd = ("NM",) + cmd[1:]
         w.privs.append(cmd)
+        w.inputs.append(input)
         for prefix, rc in w.priv_rc.items():
             if cmd[:len(prefix)] == prefix:
                 return cp(cmd, rc)
@@ -399,83 +408,82 @@ def test_saved_profiles_are_matched_by_ssid_and_cached(W):
 
 def test_connect_brings_up_the_profile_found_by_ssid(W):
     assert W.connect("Home") is True
-    assert W.privs == [("nmcli", "connection", "up", "id", "preconfigured")]
+    assert W.privs == [("NM", "up", "preconfigured")]
 
 
 def test_connect_never_deletes_a_foreign_profile_without_new_credentials(W):
-    W.priv_rc = {("nmcli", "connection", "up"): 4}
+    W.priv_rc = {("NM", "up"): 4}
     assert W.connect("Home") is False
     assert not any("delete" in c for c in W.privs)
     assert not any("connect" in c for c in W.privs)
 
 
 def test_connect_replaces_stale_profiles_with_new_credentials(W):
-    W.priv_rc = {("nmcli", "connection", "up"): 4}
+    W.priv_rc = {("NM", "up"): 4}
     assert W.connect("Home", "newpw") is True
-    assert ("nmcli", "connection", "delete", "id", "preconfigured") in W.privs
-    connect = W.privs.index(
-        ("nmcli", "device", "wifi", "connect", "Home", "password", "newpw"))
+    assert ("NM", "delete", "preconfigured") in W.privs
+    connect = W.privs.index(("NM", "connect", "save", "wpa-psk", "Home"))
+    assert W.inputs[connect] == "newpw\n"   # on stdin, not in argv
     # the foreign profile goes only after the new credentials have worked
-    assert W.privs.index(("nmcli", "connection", "delete", "id", "preconfigured")) > connect
+    assert W.privs.index(("NM", "delete", "preconfigured")) > connect
 
 
 def test_connect_keeps_foreign_profiles_when_the_new_connect_fails(W):
-    W.priv_rc = {("nmcli", "connection", "up"): 4,
-                 ("nmcli", "device", "wifi", "connect"): 10}
+    W.priv_rc = {("NM", "up"): 4,
+                 ("NM", "connect"): 10}
     assert W.connect("Home", "newpw") is False
     deletes = [c for c in W.privs if "delete" in c]
     # only PiellyBox's own profile (named after the SSID) is replaced
-    assert deletes == [("nmcli", "connection", "delete", "id", "Home")]
+    assert deletes == [("NM", "delete", "Home")]
 
 
 def test_connect_never_deletes_the_profile_that_came_up(W):
-    W.priv_rc = {("nmcli", "connection", "up"): 4}
+    W.priv_rc = {("NM", "up"): 4}
     W.active_list = "preconfigured:802-11-wireless\n"  # NetworkManager reused it
     assert W.connect("Home", "newpw") is True
-    assert ("nmcli", "connection", "delete", "id", "preconfigured") not in W.privs
+    assert ("NM", "delete", "preconfigured") not in W.privs
 
 
 def test_connect_unsaved_leaves_foreign_profiles_alone(W):
-    W.priv_rc = {("nmcli", "connection", "up", "id", "preconfigured"): 4}
+    W.priv_rc = {("NM", "up", "preconfigured"): 4}
     assert W.connect("Home", "newpw", save=False) is True
-    assert ("nmcli", "connection", "delete", "id", "preconfigured") not in W.privs
+    assert ("NM", "delete", "preconfigured") not in W.privs
 
 
 def test_connect_unsaved_uses_an_in_memory_profile(W):
     from wifi import WifiAp
     W.last_scan = [WifiAp("Guest", 70, True, security="WPA2")]
     W.profile_list = ""
-    # first `up` (no such profile yet) fails; the in-memory one comes up
-    ups = []
-    orig = W._run_priv
-
-    def priv(*cmd, timeout=30):
-        if cmd[:3] == ("nmcli", "connection", "up"):
-            ups.append(cmd)
-            W.privs.append(cmd)
-            return cp(cmd, 4 if len(ups) == 1 else 0)
-        return orig(*cmd, timeout=timeout)
-    W._run_priv = priv
+    W.priv_rc = {("NM", "up"): 4}  # no profile for it yet
     assert W.connect("Guest", "pw", save=False) is True
-    assert len(ups) == 2
-    assert ("nmcli", "connection", "add", "save", "no", "type", "wifi", "con-name", "Guest",
-            "ssid", "Guest", "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", "pw") in W.privs
-    assert not any(c[:3] == ("nmcli", "device", "wifi") for c in W.privs)  # saves to disk
+    i = W.privs.index(("NM", "connect", "nosave", "wpa-psk", "Guest"))
+    assert W.inputs[i] == "pw\n"
+    assert not any(c[:3] == ("NM", "connect", "save") for c in W.privs)  # saves to disk
 
 
-def test_connect_unsaved_leaves_nothing_when_it_fails(W):
+def test_connect_unsaved_picks_sae_for_wpa3_only(W):
+    from wifi import WifiAp
+    W.last_scan = [WifiAp("Guest", 70, True, security="WPA3")]
     W.profile_list = ""
-    W.priv_rc = {("nmcli", "connection", "up"): 4}
+    W.priv_rc = {("NM", "up"): 4}
+    W.connect("Guest", "pw", save=False)
+    assert ("NM", "connect", "nosave", "sae", "Guest") in W.privs
+
+
+def test_connect_unsaved_fails_when_the_wrapper_does(W):
+    # the wrapper itself removes a profile that did not come up
+    W.profile_list = ""
+    W.priv_rc = {("NM", "up"): 4, ("NM", "connect"): 4}
     assert W.connect("Guest", "pw", save=False) is False
-    assert W.privs[-1] == ("nmcli", "connection", "delete", "id", "Guest")
+    assert W.privs[-1] == ("NM", "connect", "nosave", "wpa-psk", "Guest")
 
 
 def test_connect_unsaved_open_network_has_no_security(W):
     W.profile_list = ""
+    W.priv_rc = {("NM", "up"): 4}
     W.connect("Cafe", "", save=False)
-    add = [c for c in W.privs if c[:3] == ("nmcli", "connection", "add")]
-    # the first `up` succeeds in this stub, so nothing is added at all
-    assert add == [] and W.privs == [("nmcli", "connection", "up", "id", "Cafe")]
+    i = W.privs.index(("NM", "connect", "nosave", "open", "Cafe"))
+    assert W.inputs[i] is None   # nothing on stdin for an open network
 
 
 def test_key_mgmt_for():

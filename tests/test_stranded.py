@@ -527,16 +527,19 @@ def test_classify_connect_error(text, reason):
 def test_connect_records_why_it_failed(H):
     H.last_scan = [WifiAp("Home", 70, True)]
 
-    def priv(*cmd, timeout=30):
+    # every change goes through the root-owned piellybox-nm wrapper (#17),
+    # which passes nmcli's own error text through
+    def priv(*cmd, timeout=30, **kw):
         H.privs.append(cmd)
-        if cmd[:4] == ("nmcli", "device", "wifi", "connect"):
-            return cp(cmd, 10, "", "Error: No network with SSID 'Home' found.\n")
-        if cmd[:3] == ("nmcli", "connection", "up"):
+        if cmd[1:2] == ("connect",):
+            return cp(cmd, 10, "", "Error: Connection activation failed: "
+                                   "The Wi-Fi network could not be found.\n")
+        if cmd[1:2] == ("up",):
             return cp(cmd, 10, "", "Error: unknown connection 'Home'.\n")
         return cp(cmd, 0)
     H._run_priv = priv
     assert H.connect("Home", "pw") is False and H.last_error == "not_found"
-    H._run_priv = lambda *cmd, timeout=30: cp(cmd, 0)
+    H._run_priv = lambda *cmd, timeout=30, **kw: cp(cmd, 0)
     assert H.connect("Home", "pw") is True and H.last_error == ""
 
 

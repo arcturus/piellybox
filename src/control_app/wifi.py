@@ -57,28 +57,40 @@ class WifiManager:
         self._profiles_at = 0.0
 
     # -- plumbing ---------------------------------------------------------
-    def _run(self, *cmd: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    def _run(self, *cmd: str, timeout: int = 30,
+             input: str | None = None) -> subprocess.CompletedProcess:
         try:
             return subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout, check=False
+                cmd, capture_output=True, text=True, timeout=timeout, check=False,
+                input=input,
             )
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(cmd, 124, "", "timeout")
         except OSError as e:
             return subprocess.CompletedProcess(cmd, 127, "", str(e))
 
-    def _run_priv(self, *cmd: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    def _run_priv(self, *cmd: str, timeout: int = 30,
+                  input: str | None = None) -> subprocess.CompletedProcess:
         """Run a command that changes network state.
 
         The service user has no login session, so polkit refuses it; sudoers
         (scripts/install.sh) allows exactly these commands. Where there is no
-        passwordless sudo rule (a dev box) fall back to a plain call.
+        passwordless sudo rule (a dev box) fall back to a plain call. `input`
+        (a secret) goes to the command's standard input, never its argv.
         """
+        kw = {"input": input} if input is not None else {}
         if os.geteuid() != 0 and shutil.which("sudo"):
-            p = self._run("sudo", "-n", *cmd, timeout=timeout)
+            p = self._run("sudo", "-n", *cmd, timeout=timeout, **kw)
             if not (p.returncode == 1 and "password is required" in p.stderr):
                 return p
-        return self._run(*cmd, timeout=timeout)
+        return self._run(*cmd, timeout=timeout, **kw)
+
+    def _nm(self, *args: str, timeout: int = 30,
+            input: str | None = None) -> subprocess.CompletedProcess:
+        """A NetworkManager change through the root-owned wrapper
+        (scripts/lib/piellybox-nm.sh): sudoers allows the wrapper, not nmcli."""
+        kw = {"input": input} if input is not None else {}
+        return self._run_priv(nm_wrapper(), *args, timeout=timeout, **kw)
 
     def is_available(self) -> bool:
         return shutil.which("nmcli") is not None
@@ -139,6 +151,9 @@ class WifiManager:
         save=False ("remember" off on the pairing page): any new profile is
         kept in NetworkManager's memory only (`connection add save no`), so
         nothing is written to disk and it is gone after a reboot.
+
+        Every change goes through the root-owned `piellybox-nm` wrapper
+        (`_nm`); the password reaches it on standard input only.
         """
         self.last_error = ""
         if not self.is_available():
@@ -150,7 +165,7 @@ class WifiManager:
         names = self.saved_profiles().get(ssid) or []
         self._forget_profiles_cache()
         for name in (names[:1] or [ssid]):
-            p = self._run_priv("nmcli", "connection", "up", "id", name, timeout=60)
+            p = self._nm("up", name, timeout=60)
             if p.returncode == 0:
                 return True
         if names and not password and ssid not in self._open_ssids():
@@ -165,17 +180,11 @@ class WifiManager:
         # with NetworkManager's autoconnect, and then the new connect fails
         # too — deleting them first would leave the box with no profile for
         # its home network and the watchdog with nothing to rejoin.
-        self._run_priv("nmcli", "connection", "delete", "id", ssid)
+        self._nm("delete", ssid)
         if not save:
             # "remember" off: change nothing on disk, foreign profiles included
             return self._connect_unsaved(ssid, password)
-        if password:
-            p = self._run_priv(
-                "nmcli", "device", "wifi", "connect", ssid, "password", password,
-                timeout=60,
-            )
-        else:
-            p = self._run_priv("nmcli", "device", "wifi", "connect", ssid, timeout=60)
+        p = self._nm_connect("save", ssid, password)
         if p.returncode != 0:
             self.last_error = classify_connect_error(p.stdout + p.stderr)
             return False
@@ -197,33 +206,40 @@ class WifiManager:
         active = set(parse_nmcli_wifi_profiles(p.stdout))
         for name in names:
             if name not in active:
-                self._run_priv("nmcli", "connection", "delete", "id", name)
+                self._nm("delete", name)
         self._forget_profiles_cache()
 
     def _open_ssids(self) -> set[str]:
         return {a.ssid for a in self.last_scan if not a.secured}
 
     def _connect_unsaved(self, ssid: str, password: str) -> bool:
-        """Join with an in-memory profile named after the SSID (`save no`)."""
-        sec: list[str] = []
-        if password:
-            ap = next((a for a in self.last_scan if a.ssid == ssid), None)
-            sec = ["wifi-sec.key-mgmt", key_mgmt_for(ap.security if ap else ""),
-                   "wifi-sec.psk", password]
-        p = self._run_priv(
-            "nmcli", "connection", "add", "save", "no", "type", "wifi",
-            "con-name", ssid, "ssid", ssid, *sec,
-        )
+        """Join with an in-memory profile named after the SSID (`save no`).
+
+        The wrapper removes the profile again if it does not come up: nothing
+        is left behind, not even in memory.
+        """
+        p = self._nm_connect("nosave", ssid, password)
         if p.returncode != 0:
             self.last_error = classify_connect_error(p.stdout + p.stderr)
-            return False
-        p = self._run_priv("nmcli", "connection", "up", "id", ssid, timeout=60)
-        if p.returncode != 0:
-            self.last_error = classify_connect_error(p.stdout + p.stderr)
-            # leave nothing behind, not even in memory
-            self._run_priv("nmcli", "connection", "delete", "id", ssid)
             return False
         return True
+
+    def _nm_connect(self, mode: str, ssid: str,
+                    password: str) -> subprocess.CompletedProcess:
+        """`piellybox-nm connect save|nosave <security> SSID`.
+
+        The wrapper creates a profile named after the SSID and brings it up;
+        the password goes on its standard input, and from there to nmcli in a
+        root-only file (`connection up … passwd-file`), so it is in no argv,
+        sudo log or process list. The key management comes from the last scan
+        (WPA3-only networks need SAE); an unknown network gets WPA-PSK.
+        """
+        if not password:
+            return self._nm("connect", mode, "open", ssid, timeout=60)
+        ap = next((a for a in self.last_scan if a.ssid == ssid), None)
+        sec = key_mgmt_for(ap.security if ap else "")
+        return self._nm("connect", mode, sec, ssid, timeout=60,
+                        input=password + "\n")
 
     def active_ssid(self) -> str | None:
         """The network the radio is on, from NetworkManager's cached list.
@@ -400,6 +416,23 @@ def classify_connect_error(text: str) -> str:
     if "no network with ssid" in t or "could not be found" in t:
         return NOT_FOUND
     return FAILED
+
+
+WRAPPER_DIR = "/usr/local/lib/piellybox"  # install.sh: root-owned wrappers
+
+
+def nm_wrapper() -> str:
+    """Path of the NetworkManager wrapper: the installed, root-owned copy that
+    sudoers allows; on a dev box without it, the one in this source tree."""
+    return _wrapper("piellybox-nm")
+
+
+def _wrapper(name: str) -> str:
+    installed = os.path.join(WRAPPER_DIR, name)
+    if os.path.exists(installed):
+        return installed
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.normpath(os.path.join(here, "..", "..", "scripts", "lib", name + ".sh"))
 
 
 _UNESCAPED_COLON = re.compile(r"(?<!\\):")

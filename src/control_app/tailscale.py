@@ -6,18 +6,34 @@ reboots just reconnect. Home is reached by MagicDNS name (jellyfin_url).
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+
+WRAPPER_DIR = "/usr/local/lib/piellybox"  # install.sh: root-owned wrappers
+
+
+def ts_wrapper() -> str:
+    """Path of the Tailscale wrapper (scripts/lib/piellybox-ts.sh): the
+    installed, root-owned copy that sudoers allows; on a dev box without it,
+    the one in this source tree."""
+    installed = os.path.join(WRAPPER_DIR, "piellybox-ts")
+    if os.path.exists(installed):
+        return installed
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.normpath(os.path.join(here, "..", "..", "scripts", "lib", "piellybox-ts.sh"))
 
 
 class TailscaleManager:
     def __init__(self, hostname: str = "piellybox"):
         self.hostname = hostname
 
-    def _run(self, *cmd: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    def _run(self, *cmd: str, timeout: int = 30,
+             input: str | None = None) -> subprocess.CompletedProcess:
         try:
             return subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout, check=False
+                cmd, capture_output=True, text=True, timeout=timeout, check=False,
+                input=input,
             )
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(cmd, 124, "", "timeout")
@@ -118,28 +134,25 @@ class TailscaleManager:
 
         Subsequent calls are no-ops (already up). The key is single-use and
         must be rotated/discarded after success — the caller clears it from
-        config on success. `up` needs root (sudoers allows it for piellybox);
-        `status` works unprivileged via the tailscaled socket.
+        config on success. `up` needs root: it goes through the root-owned
+        wrapper `piellybox-ts` (the only thing sudoers allows), which runs
+        `tailscale up --auth-key=file:<f> --hostname=<h> --accept-routes=false`.
+        The key is written to the wrapper's standard input, never to an argv,
+        so it is in no sudo log or process list. `status` works unprivileged
+        via the tailscaled socket.
         """
         if not self.is_available():
             return False
         if self.is_up():
             return True
-        p = self._run(
-            "sudo",
-            "-n",
-            "tailscale",
-            "up",
-            f"--auth-key={auth_key}",
-            f"--hostname={self.hostname}",
-            "--accept-routes=false",
-        )
+        p = self._run("sudo", "-n", ts_wrapper(), "up", self.hostname,
+                      input=auth_key + "\n")
         return p.returncode == 0
 
     def down(self) -> bool:
         if not self.is_available():
             return False
-        return self._run("sudo", "-n", "tailscale", "down").returncode == 0
+        return self._run("sudo", "-n", ts_wrapper(), "down").returncode == 0
 
 
 def _in_past(stamp) -> bool:
