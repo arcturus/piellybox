@@ -88,7 +88,7 @@ Back, Home and the media keys depend on the brand, and some TVs keep keys
 
 | TV | Arrows + Select frames | Back | Home | Media keys | Notes |
 |---|---|---|---|---|---|
-| Sony BRAVIA (model not recorded) | received (`01`–`04`, `00`) | not seen in the first capture | not tested | not tested | keys only reach the box while it is the active source; Up/Down confirmed end to end in Jellyfin |
+| Sony BRAVIA (software v8.587-1000-1.200-1; model number not recorded) | received (`01`–`04`, `00`) | not seen in the first capture | not tested | not tested | keys only reach the box while it is the active source; Up/Down confirmed end to end in Jellyfin |
 
 Please add a row for your TV (model, which keys arrive, anything odd).
 
