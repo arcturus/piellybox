@@ -39,11 +39,11 @@ CFG_DIR="${PIELLYBOX_CONFIG_DIR:-/etc/piellybox}"
 SVC="piellybox-control.service"   # on the Pi; dev VM uses piellybox-dev-gui
 KEYS="jellyfin_url | jellyfin_address | home_node | ts_auth_key | wifi_country | ap_ssid | ap_passphrase | ap_auto_start | ap_idle_stop | portal_probe_url | return_key | auto_return"
 
-# run python from the project venv when present (has pyyaml), else system python3
+# run python from the installed venv when present (has pyyaml), else system
+# python3. Only the root-owned /opt/piellybox: this runs under sudo, so never a
+# python from a path the invoking user (or its home directory) controls.
 PY=python3
-for cand in /opt/piellybox/venv/bin/python "$HOME/jellybox-deploy/piellybox/.venv/bin/python"; do
-  if [ -x "$cand" ]; then PY="$cand"; break; fi
-done
+if [ -x /opt/piellybox/venv/bin/python ]; then PY=/opt/piellybox/venv/bin/python; fi
 
 # One python helper for every subcommand: show | get <key> | check <key> <value>
 # | set <key> <value> [<key> <value> …]  (all pairs validated, then one write)
@@ -91,6 +91,42 @@ WHERE = {
 }
 # kiosk.return_key values: the same as config.RETURN_KEYS (tests check)
 RETURN_KEYS = ("home", "back_long", "red", "green", "yellow", "blue")
+
+
+def write_atomic(path, dump):
+    """Write a file in d atomically, as config._write does. Run with sudo, in a
+    directory the service user owns (it may have put a symbolic link at any
+    name there): a new file under a fresh random name (mkstemp: O_CREAT|O_EXCL),
+    owner (whoever owns the file now, else the directory) and mode 600 set on
+    the descriptor, never by name, then renamed over the file."""
+    import tempfile
+    os.makedirs(d, exist_ok=True)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = os.stat(d)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            try:
+                os.fchown(f.fileno(), st.st_uid, st.st_gid)
+            except OSError:
+                pass
+            dump(f)
+            f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def dump_config(f):
+    # quotes words YAML 1.1 reads as booleans ('NO'), for any reader
+    yaml.safe_dump(raw, f, sort_keys=False, allow_unicode=True)
 
 
 # Same as config.generate_passphrase (tests check they agree): 3 groups of 4
@@ -209,17 +245,7 @@ elif mode == "forget":
             n = len((json.load(f) or {}).get("devices") or {})
     except (OSError, ValueError, AttributeError):
         n = 0
-    os.makedirs(d, exist_ok=True)
-    st = os.stat(tp if os.path.exists(tp) else d)
-    fd = os.open(tp + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump({"devices": {}}, f)
-        f.flush(); os.fsync(f.fileno())
-    try:
-        os.chown(tp + ".tmp", st.st_uid, st.st_gid)
-    except OSError:
-        pass
-    os.replace(tp + ".tmp", tp)
+    write_atomic(tp, lambda f: json.dump({"devices": {}}, f))
     print(n)
 elif mode == "pairing":
     # require_pairing (default true): phones must pair with the TV's code
@@ -229,17 +255,7 @@ elif mode == "pairing":
     if args[0] not in ("on", "off"):
         sys.exit("usage: piellybox-config pairing [on|off]")
     raw["require_pairing"] = args[0] == "on"
-    os.makedirs(d, exist_ok=True)
-    st = os.stat(p if os.path.exists(p) else d)
-    fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        yaml.safe_dump(raw, f, sort_keys=False, allow_unicode=True)
-        f.flush(); os.fsync(f.fileno())
-    try:
-        os.chown(p + ".tmp", st.st_uid, st.st_gid)
-    except OSError:
-        pass
-    os.replace(p + ".tmp", p)
+    write_atomic(p, dump_config)
 elif mode in ("set", "newpass"):
     if mode == "newpass":
         pairs = [("ap_passphrase", new_passphrase())]
@@ -253,20 +269,8 @@ elif mode in ("set", "newpass"):
             if not isinstance(raw.get(section), dict):
                 raw[section] = {}
             raw[section][name] = val
-    os.makedirs(d, exist_ok=True)
-    # under sudo: keep the file owned by whoever owns it now (the service user)
-    st = os.stat(p if os.path.exists(p) else d)
-    tmp = p + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        # quotes words YAML 1.1 reads as booleans ('NO'), for any reader
-        yaml.safe_dump(raw, f, sort_keys=False, allow_unicode=True)
-        f.flush(); os.fsync(f.fileno())
-    try:
-        os.chown(tmp, st.st_uid, st.st_gid)
-    except OSError:
-        pass
-    os.replace(tmp, p)
+    # under sudo: the file stays owned by whoever owns it now (the service user)
+    write_atomic(p, dump_config)
     if mode == "newpass":
         print(pairs[0][1])
     for key, val in pairs:

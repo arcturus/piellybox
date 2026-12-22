@@ -520,9 +520,9 @@ places:
 `/run/piellybox` (hotspot config, the wrappers' secret files, the kiosk's
 Jellyfin pin) is root's, made at boot by `/etc/tmpfiles.d/piellybox.conf`.
 **The hotspot unit as root touches nothing in `/etc/piellybox`.** `piellybox`
-owns that directory and may start the unit, and the config writer
-(`config.py`) saves `config.yaml` through `config.yaml.tmp`, following a
-symbolic link at that name and `chown`ing through it. Earlier versions
+owns that directory and may start the unit, and earlier versions of the
+config writer (`config.py`) saved `config.yaml` through `config.yaml.tmp`,
+following a symbolic link at that name and `chown`ing through it. Earlier versions
 of this unit ran `apconf.py up` as root on `/etc/piellybox`; with no
 `setup_ap.passphrase` in the file, `up` saved one, so `piellybox` could point
 `config.yaml.tmp` at `/run/piellybox/dnsmasq.conf`, get that file, add a
@@ -544,14 +544,19 @@ manager) before it touches the users' files, refuses a `config.yaml` that is
 a symbolic link and removes a stale `config.yaml.tmp` before root writes the
 config.
 
-What is still open: the config writer (`config.py`, also used by
-`piellybox-config`) still follows a symbolic link at `config.yaml.tmp` (the
-fix, `O_EXCL|O_NOFOLLOW` and `fchown`, is in `src/` and not part of this
-change; `tests/test_install_layout.py` has it as an expected failure). So an
-admin's `sudo piellybox-config set …` can still be turned into a root write
-of `piellybox`'s choosing. The hotspot unit no longer is such a path, as
-described above. None of this ownership layout, and not the hotspot unit's
-`setpriv` step, has run on a Pi yet.
+The config writers — `config.py`'s `_write` and the same code in
+`piellybox-config`, which an admin runs with `sudo` (also for
+`paired-phones.json` on `forget-phones`) — no longer write through a fixed
+temporary name: they create a new file with a random name in the directory
+(`mkstemp`: `O_CREAT|O_EXCL`, so never an existing name or a symbolic link
+`piellybox` put there), set owner and mode 600 on the open descriptor
+(`fchown`/`fchmod`, never by name) and rename it over the target (a link at
+`config.yaml` itself is replaced, not followed). So an admin's
+`sudo piellybox-config set …` can no longer be turned into a root write of
+`piellybox`'s choosing (`tests/test_install_layout.py`). A power cut between
+creating and renaming that file leaves a stray `config.yaml.<random>.tmp`
+(mode 600) behind; nothing removes it. None of this ownership layout, and
+not the hotspot unit's `setpriv` step, has run on a Pi yet.
 
 ### Pairing connect and the setup hotspot
 
@@ -693,9 +698,15 @@ phone: so far only in tests, in desktop and headless Chrome.
   cookie (browsers) or `Authorization: Bearer <token>` (programs).
 - *A local program* (`_local_program`): loopback, local `Host`, and none of
   the headers browsers add (`Origin`, `Sec-Fetch-*`). May read
-  `GET /api/state` only: `watchdog.sh` and `kiosk-session.sh` poll it with
-  `curl`. Nothing else.
+  `GET /api/state` only: `watchdog.sh` polls it with `curl` for
+  `wifi_busy`. Nothing else. (`kiosk-session.sh` waits for the app on the
+  open `/health`.)
 - *Anybody else*: the pages, `/health` and the pairing endpoints.
+
+**Framing.** Every HTML page is sent with `X-Frame-Options: DENY` and
+`Content-Security-Policy: frame-ancestors 'none'`, so another site cannot
+show a PiellyBox page in a frame and trick a paired phone (or the TV) into
+pressing its buttons (clickjacking).
 
 **Requests from another site** are refused on every API route and both
 WebSockets, with or without a token, also with `require_pairing: false`
@@ -799,9 +810,10 @@ pairing off, a page on another site that re-points its own name at the box
 be used to block pairing until someone at the TV presses *Pair a phone*.
 
 **Chromium's DevTools port.** The kiosk drives its page through CDP on port
-9222 (`--remote-debugging-port=9222` in `scripts/kiosk-session.sh`, with no
-`--remote-debugging-address`): Chromium then listens on `127.0.0.1` only, so
-the port is not reachable from other hosts. Checked with a desktop Chrome
+9222 (`--remote-debugging-port=9222` in `scripts/kiosk-session.sh`; the
+`--remote-debugging-address=127.0.0.1` there is only honoured in headless
+mode, so Chromium's own default is what holds): Chromium listens on
+`127.0.0.1` only, so the port is not reachable from other hosts. Checked with a desktop Chrome
 (`lsof` shows `127.0.0.1:9222 (LISTEN)`); not yet on the Pi. To check a box:
 `sudo ss -ltnp | grep 9222` must show only `127.0.0.1:9222` (or `[::1]`),
 and from another machine `curl -m 3 http://<box>:9222/json/version` must

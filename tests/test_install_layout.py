@@ -431,10 +431,11 @@ def test_hostapd_unit_writes_only_config_and_run_dir():
 # the hotspot unit: root reads and writes nothing in /etc/piellybox
 # ---------------------------------------------------------------------------
 # `piellybox` owns /etc/piellybox and may start the hotspot unit. config.py
-# writes config.yaml through config.yaml.tmp, following a link put at that
-# name (and chowning through it), so root must never write config.yaml there:
-# with ReadWritePaths covering /run/piellybox, a link to dnsmasq.conf would
-# hand `piellybox` root's DHCP config (and dnsmasq runs dhcp-script as root).
+# used to write config.yaml through config.yaml.tmp, following a link put at
+# that name (and chowning through it); it no longer does (see the config-write
+# tests below), but root still writes nothing there from this unit: with
+# ReadWritePaths covering /run/piellybox, a link to dnsmasq.conf would hand
+# `piellybox` root's DHCP config (and dnsmasq runs dhcp-script as root).
 HOTSPOT_CONFIG = ROOT / "scripts/lib/hotspot-config.sh"
 APCONF_PY = ROOT / "src/control_app/apconf.py"
 PRIVATE_DIR = "/run/piellybox-hotspot"
@@ -595,12 +596,6 @@ def test_hotspot_config_refuses_the_app_users_directory_as_roots_copy(tmp_path):
     assert p.returncode == 1 and "root's own copy" in p.stderr
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "follow-up (src/, outside this change): config._write opens config.yaml.tmp "
-    "with O_CREAT|O_TRUNC and os.chown()s it, following a link at that name; it "
-    "should use O_EXCL|O_NOFOLLOW (or mkstemp) and os.fchown. Until then root "
-    "(sudo piellybox-config, install.sh) must not save a config the app user "
-    "can reach while it runs."))
 def test_config_write_does_not_follow_a_link_at_the_tmp_name(tmp_path):
     import sys
     (tmp_path / "config.yaml").write_text("jellyfin_url: http://m:8096\n")
@@ -609,10 +604,82 @@ def test_config_write_does_not_follow_a_link_at_the_tmp_name(tmp_path):
     (tmp_path / "config.yaml.tmp").symlink_to(target)
     code = ("import sys; sys.path.insert(0, 'src/control_app'); import config; "
             "config.Config.load().save()")
-    subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, timeout=60,
-                   env={**os.environ, "PIELLYBOX_CONFIG_DIR": str(tmp_path),
-                        "PYTHONDONTWRITEBYTECODE": "1"})
+    p = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,
+                       timeout=60, text=True,
+                       env={**os.environ, "PIELLYBOX_CONFIG_DIR": str(tmp_path),
+                            "PYTHONDONTWRITEBYTECODE": "1"})
+    assert p.returncode == 0, p.stderr
     assert target.read_text() == "not config\n"
+    assert (tmp_path / "config.yaml.tmp").is_symlink()       # left alone
+    assert "http://m:8096" in (tmp_path / "config.yaml").read_text()
+    assert not (tmp_path / "config.yaml").is_symlink()
+    assert sorted(f.name for f in tmp_path.iterdir()) == [
+        "config.yaml", "config.yaml.tmp", "elsewhere"]        # no temp file left over
+    assert (tmp_path / "config.yaml").stat().st_mode & 0o777 == 0o600
+
+
+def test_config_write_replaces_a_link_at_config_yaml(tmp_path):
+    """A link at config.yaml itself is replaced by the file, not written through."""
+    import sys
+    target = tmp_path / "elsewhere"
+    target.write_text("jellyfin_url: http://m:8096\n")
+    (tmp_path / "config.yaml").symlink_to(target)
+    code = ("import sys; sys.path.insert(0, 'src/control_app'); import config; "
+            "config.Config.load().save()")
+    p = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,
+                       timeout=60, text=True,
+                       env={**os.environ, "PIELLYBOX_CONFIG_DIR": str(tmp_path),
+                            "PYTHONDONTWRITEBYTECODE": "1"})
+    assert p.returncode == 0, p.stderr
+    assert target.read_text() == "jellyfin_url: http://m:8096\n"
+    assert not (tmp_path / "config.yaml").is_symlink()
+
+
+def _pbconfig(tmp_path, cfg_dir, *args):
+    """scripts/piellybox-config on cfg_dir; systemctl and python3 are stubs."""
+    import sys
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    (bin_ / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+    (bin_ / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    for f in bin_.iterdir():
+        f.chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}",
+               PIELLYBOX_CONFIG_DIR=str(cfg_dir), HOME=str(tmp_path))
+    return subprocess.run(["bash", str(ROOT / "scripts/piellybox-config"), *args],
+                          env=env, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("args, name", [
+    (("set", "home_node", "media"), "config.yaml"),
+    (("pairing", "off"), "config.yaml"),
+    (("new-ap-passphrase",), "config.yaml"),
+    (("forget-phones",), "paired-phones.json"),
+])
+def test_piellybox_config_does_not_follow_a_link_at_the_tmp_name(tmp_path, args, name):
+    """`sudo piellybox-config …` writes in the app user's directory: a link that
+    user put at <file>.tmp must not be written or chowned through."""
+    cfg = tmp_path / "etc"
+    cfg.mkdir()
+    (cfg / "config.yaml").write_text("jellyfin_url: http://m:8096\n")
+    target = tmp_path / "elsewhere"
+    target.write_text("root's\n")
+    target.chmod(0o644)
+    (cfg / f"{name}.tmp").symlink_to(target)
+    p = _pbconfig(tmp_path, cfg, *args)
+    assert p.returncode == 0, p.stderr
+    assert target.read_text() == "root's\n"
+    assert target.stat().st_mode & 0o777 == 0o644
+    assert (cfg / f"{name}.tmp").is_symlink()
+    assert not (cfg / name).is_symlink() and (cfg / name).stat().st_mode & 0o777 == 0o600
+    assert sorted(f.name for f in cfg.iterdir()) == sorted(
+        {"config.yaml", name, f"{name}.tmp"})                     # nothing left over
+
+
+def test_piellybox_config_runs_python_only_from_the_installed_venv():
+    src = (ROOT / "scripts/piellybox-config").read_text()
+    assert "jellybox-deploy" not in src and "$HOME" not in src
+    assert "PY=/opt/piellybox/venv/bin/python" in src
 
 
 # ---------------------------------------------------------------------------
@@ -719,3 +786,11 @@ def test_prepare_never_fails_and_writes_no_bad_pin(tmp_path, stub):
 def test_kiosk_session_rejects_unknown_modes(tmp_path):
     p, _ = _kiosk(tmp_path, "bogus")
     assert p.returncode == 2
+
+
+def test_kiosk_waits_for_the_app_on_the_open_health_endpoint():
+    """/api/state needs the kiosk, a token or the local-program rule; the start
+    script only needs to know the app answers: /health is open to everyone."""
+    src = KIOSK.read_text()
+    assert "curl -sf -o /dev/null http://127.0.0.1:8080/health" in src
+    assert "/api/state" not in src

@@ -32,6 +32,15 @@ simulated captive-portal network (see
 a kiosk Chrome — open the TV page in your own browser; the kiosk / CDP /
 xdotool integration is what the VM is for.
 
+Phone pairing ([`architecture.md`](architecture.md#authentication-and-phone-pairing))
+is on, as on a box. A browser on this machine at `http://127.0.0.1:8080/…`
+counts as the TV's own page (loopback, the app's own address), so `/remote`
+there works without pairing. Anything else must pair first or gets
+`401 "not paired"`: the remote page from another device or through the VM
+tunnel (see [Phone pairing in the dev environment](#phone-pairing-in-the-dev-environment)),
+and `curl` writes (`POST`/`PUT`) — add `-H "Origin: http://127.0.0.1:8080"`
+to send them as the TV page (only `GET /api/state` is open to local programs).
+
 ## The loop (what you'll do 50×)
 
 ```
@@ -139,11 +148,51 @@ explicit `tunnel` step.
 - **TV screen (kiosk)**: VNC on `localhost:5900`, no password. Or
   `bash dev/dev.sh shot /tmp/now.png` for a file you can open.
 - **Phone UI**: `http://127.0.0.1:18080/remote?base=http://127.0.0.1:18080`
-  (touchpad + virtual keyboard), pairing at `/pair?base=...`.
-- **App state**: `curl http://127.0.0.1:18080/api/state` —
-  splash → wifi_* → (`portal` →) ts_connecting → `ready`.
+  (touchpad + virtual keyboard), pairing at `/pair?base=...`. Through the
+  tunnel the page is a phone, not the TV: it asks for a pairing code first
+  (see [below](#phone-pairing-in-the-dev-environment)).
+- **App state**: `bash dev/dev.sh status`, or in the guest
+  `curl http://127.0.0.1:8080/api/state` —
+  splash → wifi_* → (`portal` →) ts_connecting → `ready`. Through the tunnel
+  (`:18080`) `/api/state` answers `401` unless you send a paired token or
+  pairing is off; `/health` answers either way.
 - **Logs**: `bash dev/dev.sh logs -n 100` (guest `/tmp/jb-app.log`).
 - **Chrome/CDP**: guest port 9222, first page target from `/json/list`.
+
+## Phone pairing in the dev environment
+
+The app in the VM runs with pairing on (the default). Through the tunnel the
+remote page is treated like any phone, so it opens on *Pair this phone*:
+
+1. Tap *No code on the TV? Show it*: the TV shows a six-digit code.
+2. Read it in VNC (`localhost:5900`) or from `bash dev/dev.sh shot /tmp/code.png`.
+3. Type it on the remote page. The browser keeps the token as a cookie
+   (`piellybox_token`); *Forget phones* or restarting with a new config dir
+   drops it.
+
+Scripts that use `/ws-remote` or the API through the tunnel need that token
+too (`Cookie: piellybox_token=…` or `Authorization: Bearer …`; copy it from
+the browser's cookies after pairing), or the WebSocket is closed with `4401`
+and HTTP calls answer `401`.
+
+For long sessions you can turn pairing off in the dev config instead (the VM
+is on your machine only; don't do this on a box on a shared network):
+
+```bash
+# in the guest (config in ~/.piellybox-dev), then restart the app
+ssh -i dev/qemu/id_ed25519 -p 2222 ubuntu@localhost \
+  'cd ~/jellybox-deploy/piellybox && PATH=$PWD/.venv/bin:$PATH \
+   PIELLYBOX_CONFIG_DIR=$HOME/.piellybox-dev PIELLYBOX_NO_APPLY=1 \
+   bash scripts/piellybox-config pairing off'
+bash dev/dev.sh deploy        # or: restart piellybox-dev-gui.service in the guest
+
+# for `bash dev/dev.sh run` on this machine, the same against its config:
+PATH=$PWD/.venv-dev/bin:$PATH PIELLYBOX_CONFIG_DIR=$HOME/.piellybox-dev \
+  PIELLYBOX_NO_APPLY=1 bash scripts/piellybox-config pairing off
+```
+
+`pairing on` (or deleting the `require_pairing` line) turns it back on. The
+same-site check stays on either way: requests from other websites are refused.
 
 ## Verifying things that "happen on the TV"
 
@@ -254,11 +303,12 @@ Variations:
 - **More than one:** `PIELLYBOX_FAKE_PORTAL="Hotel_Guest,CoffeeShop_Guest"`
   also puts an existing fake network behind the portal.
 
-**Without any browser** (state machine and API only):
+**Without any browser** (state machine and API only; with pairing on, the
+writes carry the TV page's `Origin`, which the app accepts from loopback):
 
 ```bash
 B=http://127.0.0.1:8080
-curl -X POST $B/api/pair -H 'content-type: application/json' \
+curl -X POST $B/api/pair -H 'content-type: application/json' -H "Origin: $B" \
      -d '{"ssid":"Hotel_Guest","password":"","remember":false}'   # join it
 curl -s $B/api/state                                    # … "state":"portal"
 curl -s $B/dev/portal                                   # the sign-in page

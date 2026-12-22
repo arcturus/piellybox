@@ -100,14 +100,24 @@ less install.sh && sudo PIELLYBOX_REF="$REF" bash install.sh
 | `PIELLYBOX_CONFIG` | path of a ready-made `config.yaml` to install (only used when none exists yet) |
 
 The installer adds the packages (Xorg + xinit, Chromium, NetworkManager,
-hostapd, dnsmasq, Tailscale, cec-utils, xdotool, PipeWire for sound), the `piellybox` service user,
-the venv, a sudoers file limited to the commands the app runs, Chromium
-policies that keep save-password and permission prompts off the TV, sound over
-HDMI only (`dtparam=audio=off`: the headphone jack is turned off), the systemd
-units (`piellybox-control`, `piellybox-kiosk`, `piellybox-watchdog`), the WiFi
-country and HDMI-CEC. Re-running it is safe: it refreshes code and units and
-keeps an existing `/etc/piellybox/config.yaml`. Then do the
-[first-run setup](#first-run-setup). Details: [`docs/usage.md`](docs/usage.md).
+hostapd, dnsmasq, Tailscale, cec-utils, xdotool, PipeWire for sound); the code
+and its venv in `/opt/piellybox`, owned by root and read-only to everyone
+else; two system users with no login shell — `piellybox` (the control app:
+home `/var/lib/piellybox`, owns `/etc/piellybox`, the only user with sudo
+rules) and `piellybox-kiosk` (Xorg + Chromium: home `/var/lib/piellybox-kiosk`
+with the Chromium profile, no sudo rules, cannot read the config); a sudoers
+file that lets `piellybox` run only the hotspot units, `nmcli radio wifi on`
+and two root-owned wrappers for its WiFi and Tailscale changes; Chromium
+policies that keep save-password and permission prompts off the TV; sound
+over HDMI only (`dtparam=audio=off`: the headphone jack is turned off); the
+systemd units (`piellybox-control`, `piellybox-kiosk`, `piellybox-watchdog`);
+the WiFi country and HDMI-CEC. Re-running it is safe: it refreshes code and
+units and keeps an existing `/etc/piellybox/config.yaml`; on a box installed
+before this layout (home and code in `/opt/piellybox`, kiosk run as
+`piellybox`) it moves the Chromium profile to the kiosk user and rebuilds the
+venv as root's. This layout has not yet been verified on a real Pi. Then do
+the [first-run setup](#first-run-setup). Details:
+[`docs/usage.md`](docs/usage.md).
 
 ### 3. Flashable image
 

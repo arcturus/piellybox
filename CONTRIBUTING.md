@@ -81,6 +81,14 @@ coding assistants; keep the two in step).
   shells out needs a test with the command mocked.
 - The state machine in `src/control_app/state.py` is a pure function; keep it
   pure and unit-test new transitions there.
-- The control API has no authentication **on purpose** for now (issue #1).
-  Don't add ad-hoc auth piecemeal; don't expose new endpoints that change
-  more than the existing ones do without flagging it.
+- The control API needs a paired device (issue #1; `require_pairing`, on
+  by default): only the TV's own page (`_from_kiosk`: loopback + own origin
+  + own `Host`) goes without a token. A new route is covered by `_deny` in
+  `src/control_app/app.py` (default: kiosk or token, same-site only) — use
+  that, don't add ad-hoc auth beside it; never add it to the open or
+  pairing lists, and don't trust loopback alone, without flagging it.
+  Actions only the TV may take go in `_KIOSK_API` (the `_from_kiosk`
+  check). The tailnet is trusted like the LAN: no exemption for Tailscale
+  addresses. HTML pages carry no-framing headers (`_no_framing`). Keep
+  `docs/architecture.md`'s route table and the tests in
+  `tests/test_auth.py` in step.

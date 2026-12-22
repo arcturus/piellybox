@@ -13,7 +13,8 @@ Environment="PYTHONDONTWRITEBYTECODE=1"
 # with `xhost +si:localuser:piellybox`, for xdotool (CEC keys, pointer fallback).
 Environment="DISPLAY=:0"
 # 0.0.0.0: the phone must reach /pair on the setup hotspot (192.168.4.1:8080)
-# and /remote on the LAN. NOTE: the API has no authentication yet.
+# and /remote on the LAN. Phones pair with the code on the TV first
+# (require_pairing in config.yaml; see docs/architecture.md); plain HTTP.
 ExecStart=/opt/piellybox/venv/bin/uvicorn app:app --host 0.0.0.0 --port 8080
 Restart=always
 RestartSec=3
