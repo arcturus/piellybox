@@ -82,11 +82,11 @@ if [ -n "${VENDOR:-}" ] && [ -n "${PRODUCT:-}" ]; then
 fi
 
 # KVM if available (user must be in group kvm), else TCG emulation (slow)
-QEMU="qemu-system-x86_64"
+QEMU=(qemu-system-x86_64)
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
   ACCEL=kvm; CPU=host; echo "KVM acceleration: on"
-elif [ -e /dev/kvm ] && id -nG | tr ' ' '\n' | grep -qx kvm; then
-  ACCEL=kvm; CPU=host; QEMU="sg kvm qemu-system-x86_64"
+elif [ -e /dev/kvm ] && [[ " $(id -nG) " == *" kvm "* ]]; then
+  ACCEL=kvm; CPU=host; QEMU=(sg kvm qemu-system-x86_64)
   echo "KVM acceleration: on (via sg kvm)"
 else
   ACCEL=tcg; CPU=max; echo "WARNING: /dev/kvm not accessible — falling back to TCG (much slower)"
@@ -96,17 +96,17 @@ echo "Starting VM — VNC localhost:5900, SSH port $SSH_PORT"
 rm -f "$HERE/serial.sock"
 echo "  ssh -i $HERE/id_ed25519 -p $SSH_PORT ubuntu@localhost"
 echo "  serial console (if stuck): socat -,raw,echo=0 $HERE/serial.sock"
-exec $QEMU \
-  -machine q35,accel=$ACCEL \
+exec "${QEMU[@]}" \
+  -machine "q35,accel=$ACCEL" \
   ${UEFI_DRIVES[@]+"${UEFI_DRIVES[@]}"} \
-  -cpu $CPU \
+  -cpu "$CPU" \
   -m 4G \
   -smp 2 \
   -drive file="$DISK",format=qcow2,if=virtio \
   -cdrom "$SEED" \
-  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:8080-:8080 \
+  -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:8080-:8080" \
   -device virtio-net-pci,netdev=n0 \
-  -vnc :$VNC \
-  -serial unix:$HERE/serial.sock,server=on,wait=off,mux=on \
-  -qmp unix:$HERE/qmp.sock,server=on,wait=off \
+  -vnc ":$VNC" \
+  -serial "unix:$HERE/serial.sock,server=on,wait=off,mux=on" \
+  -qmp "unix:$HERE/qmp.sock,server=on,wait=off" \
   ${EXTRA[@]+"${EXTRA[@]}"}

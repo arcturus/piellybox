@@ -5,6 +5,12 @@ class level BEFORE app.py constructs its managers, so nothing else changes.
 Enable per subsystem with env vars (all default off):
   PIELLYBOX_FAKE_WIFI=1        scan() returns a fixed network list; connect()
                               "succeeds" FAKE_WIFI_CONNECT_S seconds later.
+                              saved_profiles() lists every network joined
+                              since the app started, like nmcli's profile
+                              list on the Pi: save=True is a saved profile,
+                              save=False ("remember" off) an in-memory one
+                              that the Pi lists too until it reboots (the
+                              dev app never reboots, so it stays listed).
   PIELLYBOX_FAKE_TAILSCALE=1   is_up()/home_online() go green after short,
                               staggered delays measured from the moment WiFi
                               connects (so the status dots animate). The
@@ -80,6 +86,8 @@ def _install_fake_wifi() -> None:
 
     connect_s = float(os.environ.get("FAKE_WIFI_CONNECT_S", "4"))
     state = {"ssid": None, "ready_at": 0.0}
+    # SSID -> profile names, as WifiManager.saved_profiles() returns them
+    profiles: dict[str, list[str]] = {}
 
     _PORTAL["ssids"] = portal_ssids()
 
@@ -97,13 +105,20 @@ def _install_fake_wifi() -> None:
         ]
         return list(self.last_scan)
 
-    def connect(self, ssid: str, password: str = "") -> bool:
+    def connect(self, ssid: str, password: str = "", save: bool = True) -> bool:
+        # same signature as WifiManager.connect. save=False ("remember" off)
+        # makes an in-memory profile on the Pi (`connection add save no`):
+        # not written to disk, but listed by saved_profiles() until a reboot
+        profiles.setdefault(ssid, [ssid])
         state["ssid"] = ssid
         state["ready_at"] = time.time() + connect_s
         _T["active_at"] = state["ready_at"]  # TS clock starts at wifi-up
         _PORTAL["active"] = ssid
         _T["blocked"] = portal_pending()
         return True
+
+    def saved_profiles(self):
+        return {k: list(v) for k, v in profiles.items()}
 
     def connectivity(self, probe_url: str) -> str:
         return "portal" if (active_ssid(self) and portal_pending()) else "full"
@@ -118,6 +133,7 @@ def _install_fake_wifi() -> None:
 
     WifiManager.scan = scan
     WifiManager.connect = connect
+    WifiManager.saved_profiles = saved_profiles
     WifiManager.active_ssid = active_ssid
     WifiManager.connectivity = connectivity
     WifiManager.portal_url = portal_url

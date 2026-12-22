@@ -28,7 +28,7 @@ TUN_PIDF="$ROOT/dev/.tunnel.pid"
 
 # KVM: use the group directly, or wrap in `sg kvm` when we're not a member.
 if [ "$(id -u)" = "0" ]; then RUN=(sudo);
-elif id -nG | tr ' ' '\n' | grep -qx kvm; then RUN=();
+elif [[ " $(id -nG) " == *" kvm "* ]]; then RUN=();
 else RUN=(sg kvm -c); fi
 
 run_guest() { "${SSH[@]}" "$1"; }
@@ -80,7 +80,7 @@ sync)
 deploy)
   bash "$0" sync
   run_guest 'sudo systemctl restart piellybox-dev-gui.service'
-  for i in $(seq 1 20); do
+  for _ in $(seq 1 20); do
     st=$(run_guest 'curl -s --max-time 2 http://127.0.0.1:8080/api/state | python3 -c "import sys,json;print(json.load(sys.stdin).get(\"state\",\"?\"))" 2>/dev/null' || true)
     [ -n "$st" ] && { echo ">> deployed, state=$st"; exit 0; }
     sleep 1
@@ -89,7 +89,8 @@ deploy)
 test)
   echo ">> host tests"
   PY=python3; [ -x "$ROOT/.venv-dev/bin/python" ] && PY="$ROOT/.venv-dev/bin/python"
-  "$PY" -c "import pytest" 2>/dev/null || { echo "pytest missing: $PY -m pip install pytest"; exit 1; }
+  "$PY" -c "import pytest" 2>/dev/null || {
+    echo "pytest missing: $PY -m pip install -r src/control_app/requirements-dev.txt"; exit 1; }
   (cd "$ROOT" && "$PY" -m pytest tests/ -q)
   vm_up || { echo "(VM down — skipping guest tests)"; exit 0; }
   echo ">> guest tests"
@@ -113,7 +114,7 @@ tunnel)
       -o ExitOnForwardFailure=yes -N -L 18080:127.0.0.1:8080 ubuntu@localhost \
       >/dev/null 2>&1 &
   echo $! > "$TUN_PIDF"
-  for i in $(seq 1 10); do
+  for _ in $(seq 1 10); do
     curl -s --max-time 2 http://127.0.0.1:18080/api/state >/dev/null 2>&1 && {
       echo ">> tunnel up: http://127.0.0.1:18080/remote?base=http://127.0.0.1:18080"; exit 0; }
     sleep 1

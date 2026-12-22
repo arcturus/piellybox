@@ -10,7 +10,7 @@ Inputs are only the TV remote (HDMI-CEC) and a phone browser. Start with
 ## Commands
 
 ```bash
-python3 -m venv .venv-dev && .venv-dev/bin/pip install -r src/control_app/requirements.txt pytest  # once
+python3 -m venv .venv-dev && .venv-dev/bin/pip install -r src/control_app/requirements-dev.txt  # once
 .venv-dev/bin/python -m pytest tests -q   # from the repo root; mocks nmcli/tailscale/cec-client
 bash dev/dev.sh run      # app locally, fake WiFi/Tailscale + simulated captive portal, :8080
                          # TV: http://127.0.0.1:8080/   phone: /remote   pairing: /pair
