@@ -297,8 +297,10 @@ def test_remote_forgets_every_paired_phone_itself_included(A, chrome, server):
             await until(c, "conn.textContent==='● live'")
             assert A.auth_store.count() == 2
             await c.js("window.confirm=()=>true; document.getElementById('forget').click(); true")
-            await until(c, "pairbox.classList.contains('open')")
-            assert "forgot every paired phone" in await c.js("pairwhy.textContent")
+            # the socket's 4401 close can open the pairing form first, with
+            # the generic text; the forget reply then replaces it
+            await until(c, "pairbox.classList.contains('open')"
+                           " && pairwhy.textContent.includes('forgot every paired phone')")
     asyncio.run(run())
     assert A.auth_store.count() == 0 and not A.auth_store.valid(other)
 
