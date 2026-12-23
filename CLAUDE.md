@@ -82,14 +82,14 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
 
 ## Open epics (GitHub issues)
 
-All still open; "merged" means the main work landed and hardware checks or
-follow-ups remain.
+All still open except #2; "merged" means the main work landed and hardware
+checks or follow-ups remain.
 
 - #1 auth for API / remote / pairing — merged (PRs #31, #37); left: TLS;
   not verified on hardware (including the per-address limit, per-phone
   list/revoke and `Host` allowlist).
-- #2 return from Jellyfin to the PiellyBox screens (reuse
-  `CdpSink.navigate` / `current_url`) — open.
+- #2 return from Jellyfin to the PiellyBox screens — closed (PR #33); the
+  return key has not been checked on hardware.
 - #3 captive portals — merged (PR #5); awaiting real-network verification.
 - #4 per-device hotspot passphrase — merged (PR #27); not verified on
   hardware (QR join, two boxes differ).

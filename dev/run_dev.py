@@ -11,6 +11,8 @@ Env knobs:
   PIELLYBOX_FAKE_PORTAL  SSIDs behind a simulated captive portal (default
                          "Hotel_Guest"; "" = none). Sign-in page: /dev/portal
   PIELLYBOX_CEC_CMD      -> path to the fake cec-client (see dev/cec-emitter.sh)
+  PIELLYBOX_FAKE_LAN_IP  address the app reports as its own (phone-remote
+                         URL on the TV); unset = the real one
 """
 from __future__ import annotations
 
@@ -44,7 +46,10 @@ import shim  # noqa: E402
 
 shim.install()
 
-from app import app  # noqa: E402,F401  (must come AFTER shim.install())
+import app as app_module  # noqa: E402  (must come AFTER shim.install())
+from app import app  # noqa: E402
+
+shim.install_app(app_module)
 
 sys.path.insert(0, str(ROOT / "dev"))
 import fake_portal  # noqa: E402
