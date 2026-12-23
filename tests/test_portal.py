@@ -561,7 +561,7 @@ class FakeTs:
         self.up_ok = True
         self.online = False
         self.login = ""              # what login_state() reports
-        self.dns_label = ""          # what self_dns_label() reports
+        self.dns_name = ""           # what self_dns_name() reports
     def login_state(self, data=None):
         return self.login
     def up(self, key):
@@ -575,8 +575,8 @@ class FakeTs:
         return self.online
     def self_ip(self, data=None):
         return "100.64.0.9" if self.online else None
-    def self_dns_label(self, data=None):
-        return self.dns_label
+    def self_dns_name(self, data=None):
+        return self.dns_name
 
 
 class FakeCdp:

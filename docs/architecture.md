@@ -716,36 +716,50 @@ sent to (`Host`), and without one `Sec-Fetch-Site` must be absent,
 `same-origin` or `none`. A refused WebSocket is turned down before the
 upgrade (HTTP 403).
 
-**Host names with pairing off** (`_box_host`). With `require_pairing: false`
-there is no token to stop DNS rebinding: a page on another site that
-re-points its own name at the box's address is same-origin with itself, so
-the same-site rule lets it through. So with pairing off every API route and
-both WebSockets also need a `Host` header that names the box (otherwise HTTP
-403, "unknown host name"; a WebSocket is refused before the upgrade):
+**Host names** (`_box_host`, against DNS rebinding). A page on another site
+that re-points its own name at the box's address is same-origin with
+itself, so the same-site rule lets it through. So these requests also need a
+`Host` header that names the box (otherwise HTTP 403, "unknown host name"; a
+WebSocket is refused before the upgrade):
 
-- any IP address, IPv4 or IPv6, with or without the port: the LAN address,
-  the tailnet address, the hotspot's `192.168.4.1`, `127.0.0.1`. A rebinding
-  page always has a name; a page whose origin is an address is a page of
-  whatever answers at that address;
+- always, the pairing routes (`GET /api/auth/status`, `POST /api/auth/pair`,
+  `POST /api/auth/show-code`): otherwise a rebinding page open in a phone's
+  browser on the LAN could pop the code on the TV, spend wrong codes from
+  that phone's address (making the phone wait, and counting towards the
+  lockout for everyone), and, with a lucky guess, get a token cookie for its
+  own name;
+- with `require_pairing: false`, every API route and both WebSockets, since
+  there is no token to stop a rebinding page.
+
+Names that count as the box:
+
+- any IP address, with or without the port: the LAN address, the tailnet
+  address, the hotspot's `192.168.4.1`, `127.0.0.1` (IPv6 literals too,
+  though the app listens on IPv4 only today: uvicorn `--host 0.0.0.0`). A
+  rebinding page always has a name; a page whose origin is an address is a
+  page of whatever answers at that address;
+- the box's whole MagicDNS name from `tailscale status --json`
+  (`Self.DNSName`, read by the 3 s poller), e.g.
+  `piellybox.tail1234.ts.net`. Only that one: another tailnet's
+  `piellybox.<other>.ts.net` is public DNS that tailnet's owner controls;
 - `localhost`, the system host name (first label of `gethostname()`),
-  `device_name`, `tailscale.hostname`, and the first label of the box's own
-  MagicDNS name from `tailscale status --json` (`Self.DNSName`, read by the
-  3 s poller), which differs from `tailscale.hostname` when Tailscale
-  de-duplicated the name (`piellybox-1`) or it was renamed in the admin
-  console;
-- one of those names followed by `.local` (mDNS), `.lan`, `.home.arpa`,
-  `.internal` or `.ts.net` (MagicDNS: `piellybox.<tailnet>.ts.net`), e.g.
-  `piellybox.local`. Nobody can register such a name in public DNS (`ts.net`
-  is Tailscale's), so a rebinding page cannot use one. A trailing dot is
-  ignored.
+  `device_name`, `tailscale.hostname`, and the first label of the MagicDNS
+  name (it differs from `tailscale.hostname` when Tailscale de-duplicated
+  the name, `piellybox-1`, or it was renamed in the admin console), each
+  alone or followed by exactly one of `.local` (mDNS), `.lan`, `.home.arpa`
+  or `.internal`, e.g. `piellybox.local` but not `piellybox.evil.local`.
+  Nobody can register such a name in public DNS, so a rebinding page cannot
+  use one. A trailing dot is ignored.
 
 Any other name is refused, including `<box name>.<a public domain>` and
 names a home router hands out under another suffix (for example
-`piellybox.fritz.box`): with pairing off, open the box by its address or one
-of the names above. There is no config key to add names. The pages,
-`/health` and the kiosk are not affected, and with pairing on the `Host` is
-not checked: every request then needs a token, which a rebinding page does
-not have (the cookie belongs to the box's own address).
+`piellybox.fritz.box`): pair a phone (and, with pairing off, open the box)
+by its address or one of the names above. The QR codes and the remote URL
+the TV shows use the IP address, so the usual way in is not affected. There
+is no config key to add names. The pages, `/health` and the kiosk are not
+affected. With pairing on, the other API routes do not check the `Host`:
+they need a token, and a rebinding page cannot get one, since the pairing
+routes refuse its name.
 
 **Routes.**
 
@@ -782,9 +796,12 @@ not checked and not counted.
 - *Per client address.* Each address may send 3 wrong codes (`ADDR_FREE`)
   without waiting. From the 3rd on, each wrong code makes that address wait
   10 s (`ADDR_WAIT_FIRST`), then 20 s, 40 s, and so on up to an hour
-  (`ADDR_WAIT_MAX`). Other addresses are not held up. IPv6 addresses count
-  by their /64, since a LAN client can pick any address in its own /64; an
-  IPv4-mapped address counts as the IPv4 one. At most 256 addresses are
+  (`ADDR_WAIT_MAX`). Other addresses are not held up. An IPv6 address
+  counts as itself, not by its /64: a guest network or the tailnet puts
+  every client in one /64, so one guesser would hold up every other phone;
+  rotating addresses still meets the lockout for everyone below. An
+  IPv4-mapped address counts as the IPv4 one. (The app listens on IPv4 only
+  today, so this matters only if it is ever bound to `::`.) At most 256 addresses are
   kept (`MAX_ADDRS`; the one with the oldest wrong code goes first), each
   for a day after its last wrong code (`ADDR_FORGET`). A right code clears
   that address's count. `GET /api/auth/status` reports the caller's own
@@ -901,7 +918,15 @@ the hotspot passphrase, show the code or clear a pairing lockout. With
 pairing off, the box has only the `Host` allowlist above against DNS
 rebinding, and anyone who reaches it by address can use it. Someone with
 many addresses (or one address for about 20 minutes) can still lock pairing
-for everyone until someone at the TV presses *Pair a phone*. None of the
+for everyone until someone at the TV presses *Pair a phone*. The token file
+is written under the store's lock, with an `fsync`, and `valid()` runs on
+the event loop for every request: while a pairing or a revoke is writing,
+other requests wait for that write (on an SD card, possibly tens to
+hundreds of milliseconds), and `valid()` itself writes last-seen on the
+event loop at most once an hour per phone. If `piellybox-config
+forget-phone` replaces the file between the app's re-read and such a
+last-seen write, the revoked phone could come back; the CLI's restart of
+the app closes that window in practice. None of the
 limiter, the device list or the `Host` allowlist has run on a real Pi or
 phone yet: only in tests and headless Chrome.
 

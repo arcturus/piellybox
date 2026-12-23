@@ -18,8 +18,9 @@ Who may call what (epic #1, see _deny and docs/architecture.md): the TV's own
 page (the "kiosk": loopback, the UI's own origin and Host) needs no token;
 anything else needs a device token from pairing, unless require_pairing is
 off in config.yaml. Requests from another site are refused either way, and
-with pairing off so are requests whose Host is not one of the box's own
-names or an IP address (_box_host: DNS rebinding).
+so are requests whose Host is not one of the box's own names or an IP
+address on the pairing routes, and with pairing off on every API route
+(_box_host: DNS rebinding).
 
 On the Pi, piellybox-control.service runs this under systemd and
 piellybox-kiosk.service points Chromium --kiosk at http://127.0.0.1:8080. The
@@ -116,7 +117,7 @@ def _connectivity(active: str | None, all_green: bool) -> str:
 
 def observe() -> Observation:
     """Read the world for the state machine. Runs in an executor thread."""
-    global _ts_self_name
+    global _ts_dns_name
     active = wifi.active_ssid()
     # While connected (i.e. during playback) nothing needs a fresh scan, and
     # scanning takes the single radio off-channel every few seconds.
@@ -138,7 +139,7 @@ def observe() -> Observation:
     # read even when down: it says why (expired key, logged out, …)
     st = ts.status_json()
     home_online = ts.home_online(home_node(), st) if ts_up else False
-    _ts_self_name = ts.self_dns_label(st) or _ts_self_name
+    _ts_dns_name = ts.self_dns_name(st) or _ts_dns_name
     jellyfin_ok = _jellyfin_reachable(cfg.jellyfin_url) if (ts_up and home_online) else False
     return Observation(
         wifi_connected=active is not None,
@@ -794,10 +795,11 @@ app = FastAPI(title="PiellyBox control", lifespan=_lifespan)
 #   or `Authorization: Bearer`).
 # - anybody else: only the pages, /health and the pairing endpoints.
 # Requests from another site (Origin / Sec-Fetch-Site) are refused on every
-# API route and WebSocket, also when require_pairing is off. With pairing off
-# there is no token to stop a page that re-points its own name at the box
-# (DNS rebinding: same-origin with itself), so its Host must also name the box
-# (_box_host).
+# API route and WebSocket, also when require_pairing is off. A page that
+# re-points its own name at the box (DNS rebinding) is same-origin with
+# itself, so on the pairing routes (it must not get a token or spend codes
+# from a phone's address), and with pairing off on every route, the Host
+# must also name the box (_box_host).
 # ---------------------------------------------------------------------------
 auth_store = auth.TokenStore(lambda: _config.CONFIG_DIR / auth.TOKENS_FILE)
 
@@ -905,11 +907,12 @@ def _same_origin(conn: HTTPConnection) -> bool:
     return conn.headers.get("sec-fetch-site") in (None, "same-origin", "none")
 
 
-# name suffixes under which one of the box's own names may be reached: mDNS,
-# home-router names, and the tailnet's MagicDNS (<name>.<tailnet>.ts.net).
-# None of these can be registered by a stranger in public DNS (*.ts.net is
-# Tailscale's), so a rebinding page cannot have such a name.
-_LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".ts.net")
+# what may follow one of the box's own names (`piellybox.local`): mDNS and
+# home-router names. None of these can be registered in public DNS, so a
+# rebinding page cannot have such a name. Not ts.net: <node>.<tailnet>.ts.net
+# is public DNS for whoever owns that tailnet, so only the box's own full
+# MagicDNS name is accepted (_ts_dns_name).
+_LOCAL_SUFFIXES = {"local", "lan", "home.arpa", "internal"}
 
 
 def _host_name(conn: HTTPConnection) -> str:
@@ -920,29 +923,31 @@ def _host_name(conn: HTTPConnection) -> str:
     return h.rsplit(":", 1)[0].rstrip(".") if h.count(":") <= 1 else h
 
 
-# the first label of the box's own MagicDNS name, from `tailscale status`
-# (kept by the poller in observe()): it differs from tailscale.hostname when
-# Tailscale de-duplicated the name ("piellybox-1") or it was renamed in the
-# admin console
-_ts_self_name = ""
+# the box's own MagicDNS name ("piellybox-1.tailnet-name.ts.net"), from
+# `tailscale status` (kept by the poller in observe()). Its first label differs
+# from tailscale.hostname when Tailscale de-duplicated the name or it was
+# renamed in the admin console.
+_ts_dns_name = ""
 
 
 def _box_names() -> set[str]:
     names = {"localhost", socket.gethostname().split(".")[0], cfg.device_name,
-             cfg.ts_hostname, _ts_self_name}
+             cfg.ts_hostname, _ts_dns_name.split(".", 1)[0]}
     return {n.strip().lower() for n in names if n and n.strip()}
 
 
 def _box_host(conn: HTTPConnection) -> bool:
-    """Does the Host header name this box? (The DNS-rebinding guard for when
-    pairing is off.)
+    """Does the Host header name this box? (The DNS-rebinding guard: on the
+    pairing routes always, on every API route when pairing is off.)
 
     Yes for any IP address (a rebinding page has a name, not an address: its
-    origin would be the address itself, i.e. the box), `localhost`, the
-    system host name, `device_name`, `tailscale.hostname` and the box's own
-    MagicDNS name as `tailscale status` reports it, each also with
-    one of _LOCAL_SUFFIXES after it (`piellybox.local`,
-    `piellybox.tail1234.ts.net`). No for any other name, and for no Host."""
+    origin would be the address itself, i.e. the box), the box's whole
+    MagicDNS name as `tailscale status` reports it
+    (`piellybox.tail1234.ts.net`), and `localhost`, the system host name,
+    `device_name`, `tailscale.hostname` and the first label of the MagicDNS
+    name, each alone or followed by exactly one of _LOCAL_SUFFIXES
+    (`piellybox.local`, not `piellybox.evil.local`). No for any other name,
+    and for no Host."""
     name = _host_name(conn)
     if not name:
         return False
@@ -951,11 +956,13 @@ def _box_host(conn: HTTPConnection) -> bool:
         return True
     except ValueError:
         pass
+    if _ts_dns_name and name == _ts_dns_name:
+        return True
     names = _box_names()
     if name in names:
         return True
     first, _, rest = name.partition(".")
-    return first in names and any(("." + rest).endswith(s) for s in _LOCAL_SUFFIXES)
+    return first in names and rest in _LOCAL_SUFFIXES
 
 
 def _token(conn: HTTPConnection) -> str | None:
@@ -990,7 +997,9 @@ def _deny(conn: HTTPConnection) -> Response | None:
     if not _same_origin(conn):
         return JSONResponse({"ok": False, "error": "request from another site refused"},
                             status_code=403)
-    if not cfg.require_pairing and not _box_host(conn):
+    # pairing off: every API route; pairing on: the routes that hand out a
+    # token (a rebinding page must not spend codes or get a cookie)
+    if (not cfg.require_pairing or path in _PAIRING_API) and not _box_host(conn):
         return JSONResponse({"ok": False, "error": "unknown host name; use the box's "
                              "address or name"}, status_code=403)
     if path in _PAIRING_API:

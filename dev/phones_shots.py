@@ -10,7 +10,7 @@ walks the real flow:
      stays on its status screen
   2. two phones pair over the API with the code the TV page fetches (one
      with a Pixel's User-Agent, one with an iPhone's)
-  3. the phone browser (opened at `phone.test`, mapped to 127.0.0.1, so it
+  3. the phone browser (opened at `piellybox.local`, mapped to 127.0.0.1, so it
      is not the TV's page) types the TV's code and a name and pairs
                                            -> remote.png        (phone)
      then opens *Phones*                   -> phones-remote.png (phone)
@@ -63,7 +63,7 @@ async def tv_code(kiosk: Kiosk) -> str:
 
 def pair(code: str, ua: str, name: str = "") -> None:
     """A phone pairs: POST /api/auth/pair with the code, as remote.html does."""
-    host = f"phone.test:{APP_PORT}"
+    host = f"piellybox.local:{APP_PORT}"
     req = urllib.request.Request(
         BASE + "/api/auth/pair", method="POST",
         data=json.dumps({"code": code, "name": name}).encode(),
@@ -87,7 +87,7 @@ async def run(out: Path, chrome: str, tmp: Path) -> None:
 
     phone_chrome = subprocess.Popen(
         [chrome, *headless(chrome), "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
-         "--host-resolver-rules=MAP phone.test 127.0.0.1",
+         "--host-resolver-rules=MAP piellybox.local 127.0.0.1",
          f"--remote-debugging-port={PHONE_CDP_PORT}", f"--user-data-dir={tmp}/phone-profile",
          f"--window-size={PHONE_SIZE[0]},{PHONE_SIZE[1]}", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -95,7 +95,7 @@ async def run(out: Path, chrome: str, tmp: Path) -> None:
         phone = Kiosk(PHONE_CDP_PORT)
         await phone.connect()
         await viewport(phone, PHONE_SIZE)
-        await phone.call("Page.navigate", url=f"http://phone.test:{APP_PORT}/remote")
+        await phone.call("Page.navigate", url=f"http://piellybox.local:{APP_PORT}/remote")
         await phone.wait_js("the pairing form", "pairbox.classList.contains('open')")
         code = await tv_code(kiosk)
         await phone.js(f"paircode.value={json.dumps(code)};"

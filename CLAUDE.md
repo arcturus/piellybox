@@ -60,7 +60,7 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
   CEC keys/TVs, and not yet the wave-3 changes (phone pairing with a code,
   per-box hotspot passphrase and auto-start, root-owned code, the
   `piellybox-kiosk` user), nor the PR #37 auth changes (per-address pairing
-  limit, per-phone list and revoke, `Host` check with pairing off); captive
+  limit, per-phone list and revoke, `Host` check on pairing and with pairing off); captive
   portals were only tested against the simulated one. Don't claim otherwise; update README "Future work / not
   implemented" when that changes.
 - Keep README, `docs/*.md` and code comments in step with the code in the

@@ -40,10 +40,11 @@ linked issues.
   lockout; and `require_pairing: false` in the config file
   (`sudo piellybox-config pairing off`) brings back the open behaviour of
   earlier versions, where anyone on the network (WiFi, hotspot, tailnet)
-  could drive the box. With pairing off the API still answers only
-  requests addressed to the box by IP address or by one of its own names,
-  so a web page that re-points its own name at the box (DNS rebinding)
-  is refused. Pages are sent with `X-Frame-Options: DENY` and
+  could drive the box. The pairing routes (and, with pairing off, the
+  whole API) answer only requests addressed to the box by IP address or by
+  one of its own names, so a web page that re-points its own name at the
+  box (DNS rebinding) is refused: it cannot spend wrong codes from a LAN
+  phone's address or get a token. Pages are sent with `X-Frame-Options: DENY` and
   `Content-Security-Policy: frame-ancestors 'none'`, so another site cannot
   frame them (clickjacking). The kiosk's Chromium shows pages PiellyBox does
   not control (captive-portal sign-in pages, Jellyfin); they do not get the

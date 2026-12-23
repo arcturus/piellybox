@@ -586,6 +586,11 @@ code shown on the TV. Where the TV shows it:
   such as a hotel sign-in page: press Home on the TV remote first.
 
 A code works once and for 5 minutes; the TV shows the next one by itself.
+Pair at the address the QR code or the TV shows, or at one of the box's own
+names (`piellybox.local`, below); a name your router hands out under another
+suffix (such as `piellybox.fritz.box`) gets *unknown host name*, which keeps
+web pages on other sites from pairing through a name of their own (DNS
+rebinding).
 You can type a name for the phone under the code (*Name this phone*); it is
 shown in the list of paired phones. Without one, the box names it after the
 browser and phone model ("Chrome on Pixel 8").
@@ -678,10 +683,10 @@ sudo piellybox-config pairing off     # `pairing on` turns it back on; `pairing`
 
 With pairing off, open the remote at the box's IP address (`http://<pi-address>:8080/remote`)
 or at one of its own names: `piellybox`, `piellybox.local`, `piellybox.lan`,
-`piellybox.home.arpa` or the tailnet name `piellybox.<tailnet>.ts.net`
-(`piellybox` here stands for the box's host name, `device_name`,
-`tailscale.hostname` or the name Tailscale actually gave the box, such as
-`piellybox-1` when another device already had `piellybox`). Any other name, such as one your router hands out
+`piellybox.home.arpa`, `piellybox.internal` or the box's own tailnet name
+`piellybox.<your tailnet>.ts.net` (`piellybox` here stands for the box's host
+name, `device_name`, `tailscale.hostname` or the name Tailscale actually gave
+the box, such as `piellybox-1` when another device already had `piellybox`). Any other name, such as one your router hands out
 under another suffix, gets *unknown host name*: that refusal keeps web
 pages on other sites from reaching the box through a name of their own
 (DNS rebinding).

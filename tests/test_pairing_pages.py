@@ -4,11 +4,12 @@ index.html, in headless Chrome, against the real app served by uvicorn.
 Run (from the repo root):  python -m pytest tests -q
 
 The managers are test_portal's fakes (nothing shells out). Chrome maps the
-name `phone.test` to 127.0.0.1, so a page opened as http://phone.test:<port>/
-is a phone: loopback underneath, but its Host and Origin are not the TV's,
-exactly like a request tunnelled in. `piellybox.local` is mapped the same way:
-with pairing off only a name of the box's own is let in (DNS rebinding). Skipped without a Chrome/Chromium binary
-(set PIELLYBOX_CHROME to point at one).
+name `piellybox.local` to 127.0.0.1, so a page opened as
+http://piellybox.local:<port>/ is a phone: loopback underneath, but its Host
+and Origin are not the TV's, exactly like a request tunnelled in. It has to be
+one of the box's own names: the pairing routes (and, with pairing off, every
+API route) refuse any other Host (DNS rebinding). Skipped without a
+Chrome/Chromium binary (set PIELLYBOX_CHROME to point at one).
 """
 import asyncio
 import shutil
@@ -41,7 +42,7 @@ def chrome():
     profile = tempfile.mkdtemp(prefix="piellybox-chrome-")
     args = [CHROME, "--headless=new", f"--remote-debugging-port={port}",
             f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
-            "--host-resolver-rules=MAP phone.test 127.0.0.1, MAP piellybox.local 127.0.0.1",
+            "--host-resolver-rules=MAP piellybox.local 127.0.0.1",
             "--window-size=400,800", "about:blank"]
     if sys.platform.startswith("linux"):
         args.insert(1, "--no-sandbox")
@@ -114,7 +115,7 @@ async def until(c, expr, timeout=8.0):
 def test_remote_pairs_with_the_code_and_keeps_working(A, chrome, server):
     async def run():
         async with Cdp(chrome) as c:
-            await open_page(c, f"http://phone.test:{server}/remote")
+            await open_page(c, f"http://piellybox.local:{server}/remote")
             await until(c, "pairbox.classList.contains('open')")
             assert await c.js("conn.textContent") == "not paired"
             # a wrong code
@@ -157,7 +158,7 @@ def test_remote_qr_with_the_code_pairs_without_typing(A, chrome, server):
     async def run():
         async with Cdp(chrome) as c:
             code = A.pairing.current()[0]
-            await open_page(c, f"http://phone.test:{server}/remote#code={code}")
+            await open_page(c, f"http://piellybox.local:{server}/remote#code={code}")
             await until(c, "conn.textContent==='● live'")
             assert not await c.js("pairbox.classList.contains('open')")
             assert await c.js("location.hash") == ""     # the code is not kept in the URL
@@ -172,7 +173,7 @@ def test_never_paired_phone_on_the_hotspot_scans_and_sets_up(A, chrome, server):
     async def run():
         async with Cdp(chrome) as c:
             code = A.pairing.current()[0]
-            await open_page(c, f"http://phone.test:{server}/pair#code={code}")
+            await open_page(c, f"http://piellybox.local:{server}/pair#code={code}")
             await until(c, "document.getElementById('setup').style.display==='block'"
                            " && !document.getElementById('go').disabled")
             assert await c.js("ssidSel.value") == "Home"
@@ -185,7 +186,7 @@ def test_never_paired_phone_on_the_hotspot_scans_and_sets_up(A, chrome, server):
 def test_pair_page_without_a_code_asks_for_it(A, chrome, server):
     async def run():
         async with Cdp(chrome) as c:
-            await open_page(c, f"http://phone.test:{server}/pair")
+            await open_page(c, f"http://piellybox.local:{server}/pair")
             await until(c, "document.getElementById('pairing').style.display==='block'")
             assert await c.js("document.getElementById('setup').style.display") == "none"
             code = A.pairing.current()[0]
@@ -225,7 +226,7 @@ def test_tv_shows_the_code_and_a_new_one_once_used(A, chrome, server):
                     f"http://127.0.0.1:{server}/api/auth/pair", method="POST",
                     data=('{"code":"%s"}' % first).encode(),
                     headers={"Content-Type": "application/json",
-                             "Host": f"phone.test:{server}"})).read())
+                             "Host": f"piellybox.local:{server}"})).read())
             await until(c, f"(t=>t.length===7 && t!=={want!r})"
                            "(document.querySelector('#pairing [data-code]').textContent)")
             assert await c.js("document.getElementById('toast').textContent") == "Phone paired."
@@ -235,7 +236,7 @@ def test_tv_shows_the_code_and_a_new_one_once_used(A, chrome, server):
 def test_tv_page_opened_on_an_unpaired_device_says_what_it_is(A, chrome, server):
     async def run():
         async with Cdp(chrome) as c:
-            await open_page(c, f"http://phone.test:{server}/")
+            await open_page(c, f"http://piellybox.local:{server}/")
             await until(c, "document.getElementById('splash-msg').textContent.includes('/remote')")
     asyncio.run(run())
 
@@ -293,7 +294,7 @@ def test_remote_forgets_every_paired_phone_itself_included(A, chrome, server):
     async def run():
         async with Cdp(chrome) as c:
             code = A.pairing.current()[0]
-            await open_page(c, f"http://phone.test:{server}/remote#code={code}")
+            await open_page(c, f"http://piellybox.local:{server}/remote#code={code}")
             await until(c, "conn.textContent==='● live'")
             assert A.auth_store.count() == 2
             await c.js("window.confirm=()=>true; document.getElementById('forget').click(); true")
@@ -323,7 +324,7 @@ def test_remote_lists_the_phones_and_forgets_one(A, chrome, server):
     async def run():
         async with Cdp(chrome) as c:
             code = A.pairing.current()[0]
-            await open_page(c, f"http://phone.test:{server}/remote#code={code}")
+            await open_page(c, f"http://piellybox.local:{server}/remote#code={code}")
             await until(c, "conn.textContent==='● live'")
             await c.js("document.getElementById('phones').click(); true")
             await until(c, "phonelist.querySelectorAll('.phone').length===3")

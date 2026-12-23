@@ -93,8 +93,11 @@ def normalize_code(code: str) -> str:
 def client_key(host: str | None) -> str:
     """The key wrong codes are counted under for a client address.
 
-    IPv4 as it is (an IPv4-mapped IPv6 address too); IPv6 by its /64, since a
-    LAN client can pick any address in its own /64 for free."""
+    IPv4 as it is (an IPv4-mapped IPv6 address too), IPv6 as the whole
+    address. Not by /64: a guest network or the tailnet puts every client in
+    one /64, so one guesser would hold up every other phone. A client that
+    rotates addresses still meets the global MAX_FAILS lockout. (The app
+    listens on IPv4 only today: uvicorn --host 0.0.0.0.)"""
     try:
         ip = ipaddress.ip_address(host or "")
     except ValueError:
@@ -102,7 +105,6 @@ def client_key(host: str | None) -> str:
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped:
             return str(ip.ipv4_mapped)
-        return str(ipaddress.IPv6Network((ip, 64), strict=False))
     return str(ip)
 
 

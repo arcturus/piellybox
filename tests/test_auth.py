@@ -304,12 +304,16 @@ def test_refused_attempts_do_not_count():
     assert p.fails == auth.ADDR_FREE and p.addrs["192.0.2.66"][0] == auth.ADDR_FREE
 
 
-def test_ipv6_clients_are_counted_per_64():
+def test_ipv6_clients_are_counted_per_address():
+    # a guest network or the tailnet puts every client in one /64: a /64 key
+    # would let one guesser make every other IPv6 phone wait (the app listens
+    # on IPv4 only today; the global lockout covers address rotation)
     p = auth.Pairing(clock=Clock())
-    for i in range(auth.ADDR_FREE):                 # a new address every time
-        p.attempt("x", f"2001:db8:1:2::{i + 1}")
-    assert p.retry_after("2001:db8:1:2::99") > 0
-    assert p.retry_after("2001:db8:1:3::1") == 0
+    for _ in range(auth.ADDR_FREE):
+        p.attempt("x", "2001:db8:1:2::1")
+    assert p.retry_after("2001:db8:1:2::1") > 0
+    assert p.retry_after("2001:db8:1:2::99") == 0
+    assert auth.client_key("2001:db8:1:2:0::1") == "2001:db8:1:2::1"
     assert auth.client_key("::ffff:192.0.2.7") == "192.0.2.7"
 
 
@@ -324,6 +328,22 @@ def test_addresses_kept_are_bounded(monkeypatch):
     # and an address is forgotten a day after its last wrong code
     clk.t += auth.ADDR_FORGET + auth.ADDR_WAIT_MAX + 1
     assert p.retry_after("10.0.1.49") == 0 and "10.0.1.49" not in p.addrs
+
+
+def test_an_address_that_keeps_guessing_is_not_the_first_dropped(monkeypatch):
+    # entries go oldest wrong code first: a guesser's latest wrong code keeps
+    # its entry (and its wait) while quieter addresses are dropped
+    monkeypatch.setattr(auth, "MAX_FAILS", 10**9)
+    p = auth.Pairing(clock=Clock())
+    guesser = "192.0.2.66"
+    p.attempt("x", guesser)
+    others = [f"10.0.{i // 250}.{i % 250}" for i in range(auth.MAX_ADDRS - 1)]
+    for a in others:
+        p.attempt("x", a)
+    assert p.attempt("x", guesser) == "wrong"       # its second, no wait yet
+    p.attempt("x", "10.9.9.9")                      # one address too many
+    assert guesser in p.addrs and p.addrs[guesser][0] == 2
+    assert others[0] not in p.addrs and len(p.addrs) == auth.MAX_ADDRS
 
 
 def test_reset_clears_every_address():
@@ -527,11 +547,19 @@ def test_token_store_is_safe_across_threads(tmp_path):
                 store.revoke(d)
         except Exception as e:                     # pragma: no cover
             errors.append(e)
-    threads = [threading.Thread(target=check), threading.Thread(target=churn)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    # switch threads as often as possible, with two writers: without the lock
+    # this loses revokes and trips "dictionary changed size during iteration"
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=check), threading.Thread(target=churn),
+                   threading.Thread(target=churn)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(old_interval)
     assert errors == []
     assert all(auth.TokenStore(f).valid(t) for t in toks) and store.count() == 5
 
@@ -939,7 +967,8 @@ def test_pairing_with_a_name(A):
     "piellybox.lan:8080", "piellybox.home.arpa:8080", "piellybox.tail1234.ts.net:8080",
     "piellybox.tail1234.ts.net.:8080", "lounge-tv.local:8080", "piellybox", "192.0.2.20",
 ])
-def test_pairing_off_accepts_the_box_s_own_names(A, host):
+def test_pairing_off_accepts_the_box_s_own_names(A, host, monkeypatch):
+    monkeypatch.setattr(A, "_ts_dns_name", "piellybox.tail1234.ts.net", raising=False)
     A.cfg.require_pairing = False
     A.cfg.device_name = "lounge-tv"
     h = {"Host": host, "Origin": "http://" + host, "Sec-Fetch-Site": "same-origin"}
@@ -953,6 +982,10 @@ def test_pairing_off_accepts_the_box_s_own_names(A, host):
     "evil.test:8080", "rebound.example.com:8080", "piellybox.example.com:8080",
     "piellybox.local.example.com:8080", "ts.net:8080", "jellyfin.local:8080",
     "local:8080", "",
+    # another tailnet's MagicDNS name (its owner controls that DNS), and box
+    # names with more than one label before a local suffix
+    "piellybox.attacker-tailnet.ts.net:8080", "piellybox.tail1234.ts.net.evil.ts.net:8080",
+    "localhost.evil.internal:8080", "piellybox.evil.local:8080",
 ])
 @pytest.mark.parametrize("method, path, body, query", ROUTES)
 def test_pairing_off_refuses_other_host_names(A, host, method, path, body, query):
@@ -981,9 +1014,36 @@ def test_pairing_off_kiosk_and_pages_are_unchanged(A):
     assert asgi_http(A.app, "GET", "/health", headers={"Host": "evil.test:8080"})[0] == 200
 
 
+@pytest.mark.parametrize("path", ["/api/auth/status", "/api/auth/pair",
+                                  "/api/auth/show-code"])
+def test_pairing_on_pairing_routes_refuse_other_host_names(A, path):
+    # a rebinding page must not spend wrong codes from a LAN phone's address,
+    # pop the code on the TV, or get a token cookie for its own name
+    host = "rebound.example.com:8080"
+    h = {"Host": host, "Origin": "http://" + host, "Sec-Fetch-Site": "same-origin"}
+    code = A.pairing.current()[0]
+    method = "GET" if path == "/api/auth/status" else "POST"
+    status, headers, raw = call(A, method, path, {"code": code}, "", PHONE_IP, h)
+    assert status == 403 and b"host" in raw
+    assert not any(k.lower() == "set-cookie" for k, _ in headers)
+    assert A.pairing.fails == 0 and len(A.pairing.addrs) == 0
+    assert A.auth_store.count() == 0
+
+
+def test_pairing_on_wrong_codes_under_another_name_do_not_hold_up_the_phone(A):
+    host = "rebound.example.com:8080"
+    bad = {"Host": host, "Origin": "http://" + host, "Sec-Fetch-Site": "same-origin"}
+    for _ in range(auth.ADDR_FREE + 2):
+        call(A, "POST", "/api/auth/pair", {"code": "000000"}, "", PHONE_IP, bad)
+    code = A.pairing.current()[0]
+    status, _, _ = call(A, "POST", "/api/auth/pair", {"code": code}, "", PHONE_IP,
+                        phone(method="POST"))
+    assert status == 200
+
+
 def test_pairing_on_a_token_works_under_any_host_name(A):
-    # with pairing on a request needs a token, which a rebinding page has not
-    # got (the cookie belongs to the box's address): the Host is not checked
+    # with pairing on a request needs a token, which a rebinding page cannot
+    # get (the pairing routes check the Host): other routes do not check it
     tok = A.auth_store.issue()
     h = {"Host": "piellybox.example.com", "Authorization": "Bearer " + tok}
     assert call(A, "GET", "/api/scan", None, "", PHONE_IP, h)[0] == 200
@@ -1003,19 +1063,22 @@ def test_box_host_knows_the_system_host_name(A, monkeypatch):
 def test_box_host_knows_the_name_tailscale_gave_the_box(A, monkeypatch):
     # MagicDNS de-duplicated "piellybox" to "piellybox-1": that name works once
     # the poller has read it from `tailscale status`
-    monkeypatch.setattr(A, "_ts_self_name", "")
+    monkeypatch.setattr(A, "_ts_dns_name", "", raising=False)
     A.cfg.require_pairing = False
     host = {"Host": "piellybox-1.tailnet-name.ts.net:8080"}
     assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 403
-    A.ts.dns_label = "piellybox-1"
+    A.ts.dns_name = "piellybox-1.tailnet-name.ts.net"
     A.observe()
     assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 200
-    # a later poll without an answer from tailscale keeps the name
-    A.ts.dns_label = ""
-    A.observe()
-    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 200
+    # its first label counts as a box name too (piellybox-1.local)
     assert call(A, "GET", "/api/scan", None, "", PHONE_IP,
-                {"Host": "piellybox-1.example.com:8080"})[0] == 403
+                {"Host": "piellybox-1.local:8080"})[0] == 200
+    # a later poll without an answer from tailscale keeps the name
+    A.ts.dns_name = ""
+    A.observe()
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 200
+    for other in ("piellybox-1.example.com:8080", "piellybox-1.other-tailnet.ts.net:8080"):
+        assert call(A, "GET", "/api/scan", None, "", PHONE_IP, {"Host": other})[0] == 403
 
 
 # -- pairing over HTTP --------------------------------------------------------------
