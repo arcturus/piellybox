@@ -133,9 +133,11 @@ machine it runs on. Screenshots must not carry your real LAN address, so the
 dev app (`dev/run_dev.py`, through `shim.install_app`) reports
 `PIELLYBOX_FAKE_LAN_IP` instead when it is set; `portal-shots` and
 `return-shots` set it to `192.0.2.10`. Set it yourself before any other
-capture, e.g. `PIELLYBOX_FAKE_LAN_IP=192.0.2.10 bash dev/dev.sh run`. It is an
-environment variable of the dev runner only: the installed app never loads the
-shim and `config.yaml` has no such key.
+capture from `dev.sh run`, e.g.
+`PIELLYBOX_FAKE_LAN_IP=192.0.2.10 bash dev/dev.sh run`. It has no effect in the
+dev VM (`dev.sh shot`), which runs the installed app and shows the guest's QEMU
+NAT address. It is an environment variable of the dev runner only: the
+installed app never loads the shim and `config.yaml` has no such key.
 
 ## First boot of a fresh session
 
