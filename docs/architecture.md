@@ -728,7 +728,11 @@ both WebSockets also need a `Host` header that names the box (otherwise HTTP
   page always has a name; a page whose origin is an address is a page of
   whatever answers at that address;
 - `localhost`, the system host name (first label of `gethostname()`),
-  `device_name` and `tailscale.hostname`;
+  `device_name`, `tailscale.hostname`, and the first label of the box's own
+  MagicDNS name from `tailscale status --json` (`Self.DNSName`, read by the
+  3 s poller), which differs from `tailscale.hostname` when Tailscale
+  de-duplicated the name (`piellybox-1`) or it was renamed in the admin
+  console;
 - one of those names followed by `.local` (mDNS), `.lan`, `.home.arpa`,
   `.internal` or `.ts.net` (MagicDNS: `piellybox.<tailnet>.ts.net`), e.g.
   `piellybox.local`. Nobody can register such a name in public DNS (`ts.net`
@@ -855,9 +859,10 @@ device) lists them: `{"devices": [{"id", "name", "paired", "last_seen"}],
 one (404 if there is no such phone) and closes the WebSockets its token
 opened (code 4401). Where:
 
-- the TV: *Paired phones* on the status screen opens a list (↑↓, OK forgets
-  the selected phone after a confirmation, *Forget every phone*, *Close*,
-  Back closes);
+- the TV: *Paired phones* on the status screen opens a list, each row with
+  its pairing date and last use (↑↓, scrolling to keep the selected row in
+  view; OK forgets the selected phone after a confirmation; *Forget every
+  phone*, *Close*; Back closes);
 - the remote page: *Phones* at the top lists them, marks *this phone*, and
   has *Forget* on each and *Forget every phone*;
 - SSH: `sudo piellybox-config phones` lists id, name, paired and last-seen

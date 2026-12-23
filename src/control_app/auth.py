@@ -36,8 +36,10 @@ import os
 import re
 import secrets
 import tempfile
+import threading
 import time
 from collections import OrderedDict
+from functools import wraps
 from pathlib import Path
 from typing import Callable
 
@@ -271,6 +273,16 @@ def _parse_iso(s) -> float:
         return 0.0
 
 
+def _locked(fn):
+    """Run a TokenStore method under the store's lock: valid() runs on the
+    event loop, issue() / revoke() / revoke_all() in worker threads."""
+    @wraps(fn)
+    def inner(self, *a, **kw):
+        with self._lock:
+            return fn(self, *a, **kw)
+    return inner
+
+
 class TokenStore:
     """Device tokens, hashed, in <config dir>/paired-phones.json.
 
@@ -289,6 +301,7 @@ class TokenStore:
         self._stamp: tuple | None = None   # (path, mtime_ns, size) last read
         # last-seen times not written to the file yet (hash -> epoch seconds)
         self._seen: dict[str, float] = {}
+        self._lock = threading.RLock()
 
     @property
     def path(self) -> Path:
@@ -323,6 +336,7 @@ class TokenStore:
             log.error("%s is unreadable (%s): no phone is paired", p, e)
             self._hashes = {}
 
+    @_locked
     def valid(self, token: str | None) -> bool:
         """Is this a token we issued (and not revoked)? Notes it as seen."""
         if not token:
@@ -343,10 +357,12 @@ class TokenStore:
                 log.warning("cannot note when a phone was last seen: %s", e)
         return True
 
+    @_locked
     def count(self) -> int:
         self._reload()
         return len(self._hashes)
 
+    @_locked
     def issue(self, user_agent: str = "", name: str = "") -> str:
         """A new device token (returned once; only its hash is stored).
 
@@ -368,6 +384,7 @@ class TokenStore:
         self._write()
         return token
 
+    @_locked
     def devices(self) -> list[dict]:
         """Every paired device, oldest pairing first: id, name, paired,
         last_seen (ISO times, local; last_seen may be empty for a phone
@@ -386,6 +403,7 @@ class TokenStore:
                         "last_seen": seen})
         return sorted(out, key=lambda d: d["paired"])
 
+    @_locked
     def revoke(self, dev_id: str) -> bool:
         """Forget one device by its id; False when there is no such device."""
         self._reload()
@@ -395,30 +413,37 @@ class TokenStore:
         gone = [h for h in self._hashes if device_id(h) == dev_id]
         if not gone:
             return False
+        # written first: when the write fails the phone stays paired in
+        # memory too, as it still is on disk
+        keep = {h: rec for h, rec in self._hashes.items() if h not in gone}
+        self._write(keep)
+        self._hashes = keep
         for h in gone:
-            self._hashes.pop(h)
             self._seen.pop(h, None)
-        self._write()
         return True
 
+    @_locked
     def revoke_all(self) -> int:
         self._reload()
         n = len(self._hashes)
+        self._write({})
         self._hashes = {}
         self._seen = {}
-        self._write()
         return n
 
-    def _write(self) -> None:
+    def _write(self, hashes: dict[str, dict] | None = None) -> None:
         """Write the file atomically, as config._write does: a new file under a
         fresh random name in the same directory (mkstemp: O_CREAT|O_EXCL, so
         never an existing name or a symbolic link someone put there), mode
-        600 and owner set on the open descriptor, then renamed over the file."""
+        600 and owner set on the open descriptor, then renamed over the file.
+        Writes `hashes` (default: the records in memory). Called with the
+        lock held."""
+        hashes = self._hashes if hashes is None else hashes
         p = self.path
         p.parent.mkdir(parents=True, exist_ok=True)
-        for h, t in self._seen.items():
-            if h in self._hashes and t > _parse_iso(self._hashes[h].get("last_seen")):
-                self._hashes[h]["last_seen"] = (
+        for h, t in list(self._seen.items()):
+            if h in hashes and t > _parse_iso(hashes[h].get("last_seen")):
+                hashes[h]["last_seen"] = (
                     datetime.datetime.fromtimestamp(t).isoformat(timespec="seconds"))
         # keep the owner the file (or its directory) has: written as root by
         # piellybox-config, the service user must still read it
@@ -434,7 +459,7 @@ class TokenStore:
                     os.fchown(f.fileno(), st.st_uid, st.st_gid)
                 except OSError:
                     pass
-                json.dump({"version": 2, "devices": self._hashes}, f, indent=1)
+                json.dump({"version": 2, "devices": hashes}, f, indent=1)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, p)

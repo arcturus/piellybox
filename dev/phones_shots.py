@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture the paired-phones screenshots in docs/screenshots/ (epic #1) from
+"""Capture the phone remote and paired-phones screenshots in docs/screenshots/ (epic #1) from
 the dev environment: no Pi, no TV, no real phone.
 
 It starts the dev control app (fake WiFi/Tailscale) and two headless
@@ -11,8 +11,9 @@ walks the real flow:
   2. two phones pair over the API with the code the TV page fetches (one
      with a Pixel's User-Agent, one with an iPhone's)
   3. the phone browser (opened at `phone.test`, mapped to 127.0.0.1, so it
-     is not the TV's page) types the TV's code and a name, pairs, and opens
-     *Phones*                              -> phones-remote.png (phone)
+     is not the TV's page) types the TV's code and a name and pairs
+                                           -> remote.png        (phone)
+     then opens *Phones*                   -> phones-remote.png (phone)
   4. the TV page opens *Paired phones*     -> phones-tv.png     (TV)
 
     dev/dev.sh phones-shots            # or: python dev/phones_shots.py [outdir]
@@ -101,6 +102,8 @@ async def run(out: Path, chrome: str, tmp: Path) -> None:
                        "document.getElementById('pairname').value='Living room phone';"
                        "pairform.requestSubmit(); true")
         await phone.wait_js("the live remote", "conn.classList.contains('ok')")
+        await asyncio.sleep(1.0)
+        await phone.shot(out / "remote.png")
         await phone.js("document.getElementById('phones').click(); true")
         await phone.wait_js("the phone list", "phonelist.querySelectorAll('.phone').length===3")
         await asyncio.sleep(1.0)

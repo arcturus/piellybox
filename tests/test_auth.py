@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -480,6 +481,60 @@ def test_revoke_one_device(tmp_path):
     assert (f.stat().st_mode & 0o777) == 0o600
 
 
+def test_failed_revoke_keeps_the_phone_paired_in_memory_too(tmp_path, monkeypatch):
+    # memory and disk agree: a phone the file still lists is not dropped
+    # only until the next restart
+    f = tmp_path / auth.TOKENS_FILE
+    store = auth.TokenStore(f)
+    tok = store.issue("phone")
+    dev = auth.device_id(auth.hash_token(tok))
+
+    def fail(*a, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(auth.tempfile, "mkstemp", fail)
+    with pytest.raises(OSError):
+        store.revoke(dev)
+    with pytest.raises(OSError):
+        store.revoke_all()
+    assert store.valid(tok) and store.count() == 1
+    monkeypatch.undo()
+    assert store.revoke(dev) is True and not auth.TokenStore(f).valid(tok)
+
+
+def test_token_store_is_safe_across_threads(tmp_path):
+    # valid() runs on the event loop and may write last_seen; issue() and
+    # revoke() run in worker threads at the same time
+    import threading
+    f = tmp_path / auth.TOKENS_FILE
+    clk = types.SimpleNamespace(t=1_000_000.0)
+    store = auth.TokenStore(f, wall=lambda: clk.t)
+    toks = [store.issue("p%d" % i) for i in range(5)]
+    errors = []
+
+    def check():
+        try:
+            for _ in range(200):
+                clk.t += auth.SEEN_WRITE_EVERY      # every valid() writes
+                for t in toks:
+                    store.valid(t)
+        except Exception as e:                     # pragma: no cover
+            errors.append(e)
+
+    def churn():
+        try:
+            for i in range(100):
+                d = auth.device_id(auth.hash_token(store.issue("x%d" % i)))
+                store.revoke(d)
+        except Exception as e:                     # pragma: no cover
+            errors.append(e)
+    threads = [threading.Thread(target=check), threading.Thread(target=churn)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert all(auth.TokenStore(f).valid(t) for t in toks) and store.count() == 5
+
 def test_old_token_file_keeps_every_phone_paired(tmp_path):
     # the format before device records: {"devices": {hash: {paired, label}}}
     f = tmp_path / auth.TOKENS_FILE
@@ -943,6 +998,24 @@ def test_box_host_knows_the_system_host_name(A, monkeypatch):
                        ("den-box.example.com:8080", 403)):
         assert call(A, "GET", "/api/scan", None, "", PHONE_IP,
                     {"Host": host})[0] == want
+
+
+def test_box_host_knows_the_name_tailscale_gave_the_box(A, monkeypatch):
+    # MagicDNS de-duplicated "piellybox" to "piellybox-1": that name works once
+    # the poller has read it from `tailscale status`
+    monkeypatch.setattr(A, "_ts_self_name", "")
+    A.cfg.require_pairing = False
+    host = {"Host": "piellybox-1.tailnet-name.ts.net:8080"}
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 403
+    A.ts.dns_label = "piellybox-1"
+    A.observe()
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 200
+    # a later poll without an answer from tailscale keeps the name
+    A.ts.dns_label = ""
+    A.observe()
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 200
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP,
+                {"Host": "piellybox-1.example.com:8080"})[0] == 403
 
 
 # -- pairing over HTTP --------------------------------------------------------------

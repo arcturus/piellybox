@@ -133,7 +133,7 @@
     width:min(70vw,120vh);max-height:86vh;overflow:hidden;display:flex;flex-direction:column;gap:1.2vh}
   #phonespanel .big{font-size:4.4vh;font-weight:800}
   #phonespanel .why{color:var(--dim);font-size:2.4vh;line-height:1.45}
-  #phonespanel .rows{display:flex;flex-direction:column;gap:1vh;overflow:hidden}
+  #phonespanel .rows{display:flex;flex-direction:column;gap:1vh;overflow-y:auto;min-height:0}
   #phonespanel .btn{display:flex;justify-content:space-between;gap:2vw}
   #phonespanel .btn .when{color:var(--dim);font-size:2.2vh;white-space:nowrap}
   #toast{position:fixed;left:50%;bottom:8vh;transform:translateX(-50%);z-index:80;display:none;
@@ -418,7 +418,13 @@ async function doAct(a){
 let phoneSel=0;
 function phonesOpen(){ return $('#phonespanel').classList.contains('show'); }
 function phoneBtns(){ return document.querySelectorAll('#phonerows .btn'); }
-function phonesRender(){ phoneBtns().forEach((b,i)=>b.classList.toggle('sel', i===phoneSel)); }
+// a long list scrolls inside the panel; the selected row is kept in view
+function phonesRender(){
+  phoneBtns().forEach((b,i)=>{
+    b.classList.toggle('sel', i===phoneSel);
+    if(i===phoneSel) b.scrollIntoView({block:'nearest'});
+  });
+}
 function phonesMove(d){ const n=phoneBtns().length; if(n){ phoneSel=(phoneSel+d+n)%n; phonesRender(); } }
 function phonesActivate(){ const b=phoneBtns()[phoneSel]; if(b) b.click(); }
 function closePhones(){ $('#phonespanel').classList.remove('show'); }
@@ -434,8 +440,10 @@ async function openPhones(){
   let j;
   try{ j=await (await fetch('/api/auth/devices',{cache:'no-store'})).json(); }
   catch(e){ toast('Could not read the paired phones.'); return; }
+  // the pairing date tells apart two records of one phone (paired again
+  // at another address)
   const rows=(j.devices||[]).map(d=>phoneRow('Forget '+d.name,
-    'last used '+when(d.last_seen), ()=>forgetPhone(d)));
+    'paired '+(d.paired||'').slice(0,10)+' · last used '+when(d.last_seen), ()=>forgetPhone(d)));
   if(rows.length) rows.push(phoneRow('Forget every phone', '', forgetAllPhones));
   else rows.push(phoneRow('No phone is paired', '', ()=>{}));
   rows.push(phoneRow('Close', '', closePhones));

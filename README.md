@@ -238,9 +238,10 @@ IP, home-node and Jellyfin reachability in five lines.
 same network: drag = move (orange dot on the TV shows exactly where you point),
 tap/click, scroll, plus a virtual keyboard for typing. A phone pairs once with a
 6-digit code the TV shows (scanning a QR from the TV does it without typing);
-only the TV's own screen and paired phones can use the control app. *Forget
-phones* on the remote page (or the TV's status screen) unpairs every phone, for
-a lost one. Pairing can be turned off on a trusted network
+only the TV's own screen and paired phones can use the control app. *Phones*
+on the remote page, or *Paired phones* on the TV's status screen, lists the
+paired phones; from there you can forget a lost one, or all of them. Pairing
+can be turned off on a trusted network
 (`sudo piellybox-config pairing off`).
 ![remote](docs/screenshots/remote.png)
 

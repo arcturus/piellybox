@@ -14,7 +14,7 @@
 #   pdf             regenerate docs/PiellyBox-README.pdf from README.md
 #   portal-shots    recapture the captive-portal screenshots (simulated portal)
 #   return-shots    recapture the back-from-Jellyfin screenshots (menu, auto-return)
-#   phones-shots    recapture the paired-phones screenshots (TV list, remote list)
+#   phones-shots    recapture the phone remote and paired-phones screenshots
 #   tunnel [off]    manage the host 18080 -> guest 8080 phone-UI tunnel
 #   logs [-n N]     tail the control-app log in the guest
 #   clean           free guest disk (journal, apt/pip caches)

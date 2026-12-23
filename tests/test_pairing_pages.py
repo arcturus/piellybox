@@ -360,3 +360,29 @@ def test_tv_lists_the_phones_and_forgets_one_with_the_remote_keys(A, chrome, ser
             await until(c, "!document.getElementById('phonespanel').classList.contains('show')")
     asyncio.run(run())
     assert A.auth_store.valid(first) and not A.auth_store.valid(second)
+
+
+def test_tv_phone_list_scrolls_to_the_selected_row(A, chrome, server):
+    # a box can hold many records (a phone gets one per address it paired
+    # at): moving down with the TV remote keeps the selected row on screen
+    A.sm.cur = S.MachineState(state=S.State.TS_CONNECTING, ssid="Hotel")
+    for i in range(12):
+        A.auth_store.issue("", "Phone %d" % i)
+    inside = ("(()=>{const b=document.querySelectorAll('#phonerows .btn')[%d]"
+              ".getBoundingClientRect();return b.top>=0&&b.bottom<=innerHeight})()")
+
+    async def run():
+        async with Cdp(chrome) as c:
+            await open_page(c, f"http://127.0.0.1:{server}/")
+            await until(c, "document.getElementById('status').classList.contains('active')")
+            await c.js("document.querySelector('[data-act=phones]').click(); true")
+            await until(c, "document.querySelectorAll('#phonerows .btn').length===14")
+            last = 13                              # "Close"
+            assert await c.js(inside % last) is False
+            key = "document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown'})); true"
+            for _ in range(last):
+                await c.js(key)
+            assert await c.js("document.querySelectorAll('#phonerows .btn')[13].classList.contains('sel')")
+            assert await c.js(inside % last) is True
+            assert "paired " in await c.js("document.querySelector('#phonerows .when').textContent")
+    asyncio.run(run())

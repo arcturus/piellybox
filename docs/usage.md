@@ -610,8 +610,9 @@ code.
   paired phones with when each paired and was last used; **Forget** next to
   one forgets that phone, **Forget every phone** forgets them all, the one
   you are holding too;
-- on the TV: **Paired phones** on the status screen shows the same list; ↑↓
-  picks a phone, OK forgets it (after a confirmation), Back closes the list;
+- on the TV: **Paired phones** on the status screen shows the same list,
+  with the date each one paired; ↑↓ picks a phone (a long list scrolls), OK
+  forgets it (after a confirmation), Back closes the list;
 - over SSH: `sudo piellybox-config phones` lists them with an id each,
   `sudo piellybox-config forget-phone <id>` forgets one,
   `sudo piellybox-config forget-phones` forgets them all.
@@ -678,8 +679,9 @@ sudo piellybox-config pairing off     # `pairing on` turns it back on; `pairing`
 With pairing off, open the remote at the box's IP address (`http://<pi-address>:8080/remote`)
 or at one of its own names: `piellybox`, `piellybox.local`, `piellybox.lan`,
 `piellybox.home.arpa` or the tailnet name `piellybox.<tailnet>.ts.net`
-(`piellybox` here stands for the box's host name, `device_name` or
-`tailscale.hostname`). Any other name, such as one your router hands out
+(`piellybox` here stands for the box's host name, `device_name`,
+`tailscale.hostname` or the name Tailscale actually gave the box, such as
+`piellybox-1` when another device already had `piellybox`). Any other name, such as one your router hands out
 under another suffix, gets *unknown host name*: that refusal keeps web
 pages on other sites from reaching the box through a name of their own
 (DNS rebinding).

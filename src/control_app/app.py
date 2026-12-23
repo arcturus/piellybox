@@ -116,6 +116,7 @@ def _connectivity(active: str | None, all_green: bool) -> str:
 
 def observe() -> Observation:
     """Read the world for the state machine. Runs in an executor thread."""
+    global _ts_self_name
     active = wifi.active_ssid()
     # While connected (i.e. during playback) nothing needs a fresh scan, and
     # scanning takes the single radio off-channel every few seconds.
@@ -137,6 +138,7 @@ def observe() -> Observation:
     # read even when down: it says why (expired key, logged out, …)
     st = ts.status_json()
     home_online = ts.home_online(home_node(), st) if ts_up else False
+    _ts_self_name = ts.self_dns_label(st) or _ts_self_name
     jellyfin_ok = _jellyfin_reachable(cfg.jellyfin_url) if (ts_up and home_online) else False
     return Observation(
         wifi_connected=active is not None,
@@ -918,9 +920,16 @@ def _host_name(conn: HTTPConnection) -> str:
     return h.rsplit(":", 1)[0].rstrip(".") if h.count(":") <= 1 else h
 
 
+# the first label of the box's own MagicDNS name, from `tailscale status`
+# (kept by the poller in observe()): it differs from tailscale.hostname when
+# Tailscale de-duplicated the name ("piellybox-1") or it was renamed in the
+# admin console
+_ts_self_name = ""
+
+
 def _box_names() -> set[str]:
     names = {"localhost", socket.gethostname().split(".")[0], cfg.device_name,
-             cfg.ts_hostname}
+             cfg.ts_hostname, _ts_self_name}
     return {n.strip().lower() for n in names if n and n.strip()}
 
 
@@ -930,7 +939,8 @@ def _box_host(conn: HTTPConnection) -> bool:
 
     Yes for any IP address (a rebinding page has a name, not an address: its
     origin would be the address itself, i.e. the box), `localhost`, the
-    system host name, `device_name` and `tailscale.hostname`, each also with
+    system host name, `device_name`, `tailscale.hostname` and the box's own
+    MagicDNS name as `tailscale status` reports it, each also with
     one of _LOCAL_SUFFIXES after it (`piellybox.local`,
     `piellybox.tail1234.ts.net`). No for any other name, and for no Host."""
     name = _host_name(conn)
