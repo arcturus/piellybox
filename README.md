@@ -147,7 +147,7 @@ to `dist/`. All variables are optional:
 
 The config is the file `piellybox.yaml` on the SD card's **boot partition**
 (FAT), so it can still be edited on any PC after flashing and before the first
-boot. **The first boot needs internet** — Ethernet, or the preseeded WiFi —
+boot. **The first boot needs internet** (Ethernet, or the preseeded WiFi)
 because it runs the same `scripts/install.sh` as workflow 2
 (`piellybox-firstboot.service` → `/opt/piellybox-src/firstboot.sh`); if there
 is no network or the install fails, it is retried on every boot until it
@@ -245,9 +245,9 @@ a lost one. Pairing can be turned off on a trusted network
 ![remote](docs/screenshots/remote.png)
 
 **Phone D-pad** — *✚ Pad* on the remote swaps the touchpad for arrows, OK, Back
-and Home (the TV remote's keys; hold an arrow to repeat) — the quick way around
-Jellyfin, best with Jellyfin's *Display mode* set to **TV**. Captured in the dev
-environment before any WiFi is set up, hence the banner.
+and Home (the TV remote's keys; hold an arrow to repeat). It is the quick way
+around Jellyfin, best with Jellyfin's *Display mode* set to **TV**. Captured in
+the dev environment before any WiFi is set up, hence the banner.
 <img src="docs/screenshots/remote-dpad.png" alt="phone remote D-pad" width="300">
 
 **Kiosk** — where you end up: Jellyfin fullscreen in Chromium. The kiosk uses a
@@ -257,8 +257,8 @@ reboots.
 
 ## Password entry (no keyboard) — hotspot pairing
 
-When a new secured network needs a passphrase — or the box has no network and
-nobody has pressed anything for 60 s — the Pi flips into its own WPA2 access point
+When a new secured network needs a passphrase, or the box has no network and
+nobody has pressed anything for 60 s, the Pi flips into its own WPA2 access point
 (`PiellyBox-Setup`). Its passphrase is random and different on every box (made at
 install, or on the flashable image's first boot) and shown on the TV in large
 letters, next to a QR code that joins the phone to it without typing. You join it
@@ -335,7 +335,7 @@ banner, troubleshooting) → [`docs/usage.md`](docs/usage.md).
 
 ## Future work / not implemented
 
-Current behaviour, stated plainly, and what would change it:
+Current behaviour, and what would change it:
 
 - **Phone pairing, but no encryption.** Phones pair once with a code shown on
   the TV and then hold a token; everything else on the network (and on the
