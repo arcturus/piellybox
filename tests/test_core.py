@@ -428,6 +428,14 @@ def test_self_ip_parses_status_json():
     data = {"Self": {"TailscaleIPs": ["100.64.0.9", "fd7a::9"]}}
     assert t.self_ip(data) == "100.64.0.9"
 
+def test_self_dns_name_is_the_whole_magicdns_name():
+    from tailscale import TailscaleManager
+    t = TailscaleManager()
+    assert (t.self_dns_name({"Self": {"DNSName": "PiellyBox-1.tailnet-name.ts.net."}})
+            == "piellybox-1.tailnet-name.ts.net")
+    assert t.self_dns_name({"Self": {}}) == ""
+    assert t.self_dns_name({}) == ""
+
 def test_self_ip_none_when_offline():
     from tailscale import TailscaleManager
     t = TailscaleManager()

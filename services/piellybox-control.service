@@ -15,7 +15,11 @@ Environment="DISPLAY=:0"
 # 0.0.0.0: the phone must reach /pair on the setup hotspot (192.168.4.1:8080)
 # and /remote on the LAN. Phones pair with the code on the TV first
 # (require_pairing in config.yaml; see docs/architecture.md); plain HTTP.
-ExecStart=/opt/piellybox/venv/bin/uvicorn app:app --host 0.0.0.0 --port 8080
+# --no-proxy-headers: no proxy sits in front of the app, so X-Forwarded-For
+# from loopback (which uvicorn trusts by default) is not believed: a page in
+# the kiosk could otherwise pick the client address the wrong-code limiter
+# counts it under.
+ExecStart=/opt/piellybox/venv/bin/uvicorn app:app --host 0.0.0.0 --port 8080 --no-proxy-headers
 Restart=always
 RestartSec=3
 # privileged bits (nmcli, tailscale up, AP units) go through sudoers

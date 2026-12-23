@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -142,6 +143,7 @@ ROUTES = [
     ("GET", "/api/scan", None, ""),
     ("GET", "/api/qr", None, "text=hello"),
     ("POST", "/api/portal/close", None, ""),
+    ("GET", "/api/auth/devices", None, ""),
 ]
 
 
@@ -190,53 +192,176 @@ def test_code_is_single_use():
     assert p.current()[0]                                     # a fresh one for the next phone
 
 
+def addrs():
+    """A new LAN address for every call (192.0.2.0/24 and onwards)."""
+    n = 0
+    while True:
+        n += 1
+        yield f"192.0.{2 + n // 250}.{n % 250 + 1}"
+
+
 def test_wrong_codes_lock_everyone_out_with_a_growing_wait():
-    clk, why = Clock(), []
+    # wrong codes from many addresses: only the limiter for everyone holds
+    clk, why, a = Clock(), [], addrs()
     p = auth.Pairing(clock=clk, on_change=why.append)
     code, _ = p.current()
     wrong = "000000" if code != "000000" else "111111"
     for _ in range(auth.MAX_FAILS):
-        assert p.attempt(wrong) == "wrong"
+        assert p.attempt(wrong, next(a)) == "wrong"
     assert why == ["locked"]
     assert p.retry_after() == auth.LOCK_FIRST + 1
-    assert p.attempt(code) == "locked"            # even the right code (now void)
+    assert p.attempt(code, next(a)) == "locked"   # even the right code (now void)
     clk.t += auth.LOCK_FIRST + 1
-    assert p.attempt(code) == "wrong"             # the old code was replaced
+    assert p.attempt(code, next(a)) == "wrong"    # the old code was replaced
     code = p.current()[0]
     for _ in range(auth.MAX_FAILS - 1):
-        p.attempt(wrong)
+        p.attempt(wrong, next(a))
     assert p.retry_after() == auth.LOCK_FIRST * 2 + 1   # doubles
     clk.t += auth.LOCK_FIRST * 2 + 1
     code = p.current()[0]
-    assert p.attempt(code) == "ok"                # success resets the back-off
+    assert p.attempt(code, next(a)) == "ok"       # success resets the back-off
     assert p.lockouts == 0 and p.fails == 0
 
 
 def test_reset_ends_a_lockout_and_issues_a_new_code():
-    clk = Clock()
+    clk, a = Clock(), addrs()
     p = auth.Pairing(clock=clk)
     old = p.current()[0]
-    for _ in range(4 * auth.MAX_FAILS):        # four lockouts, an hour-long wait
+    for _ in range(4):                          # four lockouts, an 8-minute wait
         for _ in range(auth.MAX_FAILS):
-            p.attempt("x")
+            p.attempt("x", next(a))
         clk.t += 1
-    assert p.retry_after() > 0 and p.attempt(old) == "locked"
+    assert p.retry_after() > 0 and p.attempt(old, next(a)) == "locked"
     code, left = p.reset()
     assert p.retry_after() == 0 and left == auth.CODE_TTL
-    assert p.lockouts == 0 and p.fails == 0
-    assert p.attempt(code) == "ok"
+    assert p.lockouts == 0 and p.fails == 0 and not p.addrs
+    assert p.attempt(code, next(a)) == "ok"
 
 
 def test_lockout_is_capped():
-    clk = Clock()
+    clk, a = Clock(), addrs()
     p = auth.Pairing(clock=clk)
     for _ in range(12):
         for _ in range(auth.MAX_FAILS):
-            p.attempt("x")
+            p.attempt("x", next(a))
         clk.t += p.retry_after()
     for _ in range(auth.MAX_FAILS):
-        p.attempt("x")
+        p.attempt("x", next(a))
     assert p.retry_after() <= auth.LOCK_MAX + 1
+
+
+# -- unit: wrong codes per address ---------------------------------------------------
+def test_one_address_is_slowed_down_and_others_are_not():
+    clk = Clock()
+    p = auth.Pairing(clock=clk)
+    code = p.current()[0]
+    wrong = "000000" if code != "000000" else "111111"
+    guesser, other = "192.0.2.66", "192.0.2.10"
+    for _ in range(auth.ADDR_FREE - 1):
+        assert p.attempt(wrong, guesser) == "wrong"
+    assert p.retry_after(guesser) == 0              # the first few are free
+    assert p.attempt(wrong, guesser) == "wrong"
+    assert p.retry_after(guesser) == auth.ADDR_WAIT_FIRST + 1
+    assert p.attempt(code, guesser) == "locked"     # not even checked
+    assert p.retry_after() == 0 and p.retry_after(other) == 0
+    assert p.attempt(code, other) == "ok"           # the others pair as usual
+
+
+def test_an_address_waits_twice_as_long_each_time_up_to_a_cap():
+    clk = Clock()
+    p = auth.Pairing(clock=clk)
+    waits = []
+    for _ in range(auth.ADDR_FREE + 12):
+        clk.t += p.retry_after("192.0.2.66")
+        p.locked_until = 0.0        # keep the lockout for everyone out of it
+        assert p.attempt("x", "192.0.2.66") == "wrong"
+        waits.append(max(p.retry_after("192.0.2.66") - 1, 0))
+    assert waits[:auth.ADDR_FREE - 1] == [0] * (auth.ADDR_FREE - 1)
+    assert waits[auth.ADDR_FREE - 1:auth.ADDR_FREE + 2] == [
+        auth.ADDR_WAIT_FIRST, auth.ADDR_WAIT_FIRST * 2, auth.ADDR_WAIT_FIRST * 4]
+    assert max(waits) == auth.ADDR_WAIT_MAX
+
+
+def test_one_guesser_locks_everyone_out_only_after_a_long_while():
+    # MAX_FAILS from one address take about 20 minutes of waiting first
+    clk = Clock()
+    p = auth.Pairing(clock=clk)
+    start = clk.t
+    while p.lockouts == 0:
+        clk.t += p.retry_after("192.0.2.66")
+        assert p.attempt("x", "192.0.2.66") == "wrong"
+    assert clk.t - start >= 15 * 60
+    assert p.retry_after() == auth.LOCK_FIRST + 1   # and then only for a minute
+
+
+def test_refused_attempts_do_not_count():
+    clk = Clock()
+    p = auth.Pairing(clock=clk)
+    for _ in range(auth.ADDR_FREE):
+        p.attempt("x", "192.0.2.66")
+    for _ in range(100):                            # hammering while it waits
+        assert p.attempt("x", "192.0.2.66") == "locked"
+    assert p.fails == auth.ADDR_FREE and p.addrs["192.0.2.66"][0] == auth.ADDR_FREE
+
+
+def test_ipv6_clients_are_counted_per_address():
+    # a guest network or the tailnet puts every client in one /64: a /64 key
+    # would let one guesser make every other IPv6 phone wait (the app listens
+    # on IPv4 only today; the global lockout covers address rotation)
+    p = auth.Pairing(clock=Clock())
+    for _ in range(auth.ADDR_FREE):
+        p.attempt("x", "2001:db8:1:2::1")
+    assert p.retry_after("2001:db8:1:2::1") > 0
+    assert p.retry_after("2001:db8:1:2::99") == 0
+    assert auth.client_key("2001:db8:1:2:0::1") == "2001:db8:1:2::1"
+    assert auth.client_key("::ffff:192.0.2.7") == "192.0.2.7"
+
+
+def test_addresses_kept_are_bounded(monkeypatch):
+    monkeypatch.setattr(auth, "MAX_FAILS", 10**9)
+    clk = Clock()
+    p = auth.Pairing(clock=clk)
+    for i in range(auth.MAX_ADDRS + 50):
+        p.attempt("x", f"10.0.{i // 250}.{i % 250}")
+    assert len(p.addrs) == auth.MAX_ADDRS
+    assert "10.0.0.0" not in p.addrs                # the oldest went first
+    # and an address is forgotten a day after its last wrong code
+    clk.t += auth.ADDR_FORGET + auth.ADDR_WAIT_MAX + 1
+    assert p.retry_after("10.0.1.49") == 0 and "10.0.1.49" not in p.addrs
+
+
+def test_an_address_that_keeps_guessing_is_not_the_first_dropped(monkeypatch):
+    # entries go oldest wrong code first: a guesser's latest wrong code keeps
+    # its entry (and its wait) while quieter addresses are dropped
+    monkeypatch.setattr(auth, "MAX_FAILS", 10**9)
+    p = auth.Pairing(clock=Clock())
+    guesser = "192.0.2.66"
+    p.attempt("x", guesser)
+    others = [f"10.0.{i // 250}.{i % 250}" for i in range(auth.MAX_ADDRS - 1)]
+    for a in others:
+        p.attempt("x", a)
+    assert p.attempt("x", guesser) == "wrong"       # its second, no wait yet
+    p.attempt("x", "10.9.9.9")                      # one address too many
+    assert guesser in p.addrs and p.addrs[guesser][0] == 2
+    assert others[0] not in p.addrs and len(p.addrs) == auth.MAX_ADDRS
+
+
+def test_reset_clears_every_address():
+    p = auth.Pairing(clock=Clock())
+    for _ in range(auth.ADDR_FREE):
+        p.attempt("x", "192.0.2.66")
+    assert p.retry_after("192.0.2.66") > 0
+    code, _ = p.reset()
+    assert p.retry_after("192.0.2.66") == 0
+    assert p.attempt(code, "192.0.2.66") == "ok"
+
+
+def test_success_clears_that_address_only():
+    p = auth.Pairing(clock=Clock())
+    p.attempt("x", "192.0.2.66")
+    p.attempt("x", "192.0.2.10")
+    assert p.attempt(p.current()[0], "192.0.2.10") == "ok"
+    assert "192.0.2.10" not in p.addrs and p.addrs["192.0.2.66"][0] == 1
 
 
 # -- unit: the token file -----------------------------------------------------------
@@ -272,10 +397,194 @@ def test_unreadable_token_file_pairs_nobody(tmp_path):
 
 def test_token_file_keeps_its_owner(tmp_path, monkeypatch):
     chowns = []
-    monkeypatch.setattr(auth.os, "chown", lambda p, u, g: chowns.append((u, g)))
+    monkeypatch.setattr(auth.os, "fchown", lambda fd, u, g: chowns.append((u, g)))
     auth.TokenStore(tmp_path / auth.TOKENS_FILE).issue()
     st = os.stat(tmp_path)
     assert chowns == [(st.st_uid, st.st_gid)]
+
+
+def test_token_file_is_written_under_a_fresh_name(tmp_path):
+    # a fixed name next to it (old paired-phones.json.tmp) is never written
+    # through: here it is a link to a file that must stay untouched
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    (tmp_path / (auth.TOKENS_FILE + ".tmp")).symlink_to(victim)
+    store = auth.TokenStore(tmp_path / auth.TOKENS_FILE)
+    tok = store.issue()
+    assert victim.read_text() == "keep" and store.valid(tok)
+    f = tmp_path / auth.TOKENS_FILE
+    assert not f.is_symlink() and (f.stat().st_mode & 0o777) == 0o600
+    assert sorted(x.name for x in tmp_path.iterdir()) == sorted(
+        [auth.TOKENS_FILE, auth.TOKENS_FILE + ".tmp", "victim"])   # no leftovers
+
+
+def test_a_link_at_the_token_file_is_replaced_not_followed(tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    (tmp_path / auth.TOKENS_FILE).symlink_to(victim)
+    auth.TokenStore(tmp_path / auth.TOKENS_FILE).issue()
+    assert victim.read_text() == "keep"
+    assert not (tmp_path / auth.TOKENS_FILE).is_symlink()
+
+
+# -- unit: device records -------------------------------------------------------------
+PIXEL_UA = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+IPHONE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
+             "(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1")
+
+
+@pytest.mark.parametrize("ua, name", [
+    (PIXEL_UA, "Chrome on Pixel 8"),
+    (IPHONE_UA, "Safari on iPhone"),
+    ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
+     "Chrome/126.0.0.0 Mobile Safari/537.36", "Chrome on Android"),
+    ("Mozilla/5.0 (Android 14; Mobile; rv:127.0) Gecko/127.0 Firefox/127.0",
+     "Firefox on Android"),
+    ("Mozilla/5.0 (Linux; Android 13; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) "
+     "SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36",
+     "Samsung Internet on SM-S911B"),
+    ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+     "Chrome/126.0.0.0 Safari/537.36", "Chrome on Linux"),
+    ("curl/8.5.0", "curl/8.5.0"),
+    ("", "Unknown device"),
+])
+def test_device_name_from_the_user_agent(ua, name):
+    assert auth.name_from_user_agent(ua) == name
+
+
+def test_a_device_gets_a_record(tmp_path):
+    clk = Clock()
+    clk.t = time.time()
+    store = auth.TokenStore(tmp_path / auth.TOKENS_FILE, wall=clk)
+    tok = store.issue(PIXEL_UA)
+    named = store.issue(IPHONE_UA, "  Ana's\nphone  ")
+    devs = store.devices()
+    assert [d["name"] for d in devs] == ["Chrome on Pixel 8", "Ana's phone"]
+    d = devs[0]
+    assert d["id"] == auth.hash_token(tok)[:auth.ID_LEN] and len(d["id"]) == 12
+    assert d["paired"] and d["last_seen"] == d["paired"]
+    assert tok not in json.dumps(devs) and auth.hash_token(tok) not in json.dumps(devs)
+    assert store.valid(named)
+    assert auth.clean_name("x" * 100) == "x" * auth.NAME_MAX
+
+
+def test_last_seen_is_written_at_most_once_an_hour(tmp_path):
+    clk = Clock()
+    clk.t = time.time()
+    f = tmp_path / auth.TOKENS_FILE
+    store = auth.TokenStore(f, wall=clk)
+    tok = store.issue()
+    before = f.read_text()
+    clk.t += 600
+    assert store.valid(tok)
+    assert f.read_text() == before                  # not on every request
+    seen = store.devices()[0]["last_seen"]
+    assert seen > store.devices()[0]["paired"]      # but the list knows
+    clk.t += auth.SEEN_WRITE_EVERY
+    assert store.valid(tok)
+    rec = next(iter(json.loads(f.read_text())["devices"].values()))
+    assert auth._parse_iso(rec["last_seen"]) == pytest.approx(clk.t, abs=1)
+
+
+def test_revoke_one_device(tmp_path):
+    f = tmp_path / auth.TOKENS_FILE
+    store = auth.TokenStore(f)
+    lost, kept = store.issue("lost"), store.issue("kept")
+    lost_id = auth.device_id(auth.hash_token(lost))
+    assert store.revoke("nope") is False and store.revoke("") is False
+    assert store.revoke(lost_id[:6]) is False       # the whole id, not a prefix
+    assert store.revoke(lost_id) is True
+    assert not store.valid(lost) and store.valid(kept)
+    assert not auth.TokenStore(f).valid(lost)       # on disk too
+    assert store.revoke(lost_id) is False
+    assert (f.stat().st_mode & 0o777) == 0o600
+
+
+def test_failed_revoke_keeps_the_phone_paired_in_memory_too(tmp_path, monkeypatch):
+    # memory and disk agree: a phone the file still lists is not dropped
+    # only until the next restart
+    f = tmp_path / auth.TOKENS_FILE
+    store = auth.TokenStore(f)
+    tok = store.issue("phone")
+    dev = auth.device_id(auth.hash_token(tok))
+
+    def fail(*a, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(auth.tempfile, "mkstemp", fail)
+    with pytest.raises(OSError):
+        store.revoke(dev)
+    with pytest.raises(OSError):
+        store.revoke_all()
+    assert store.valid(tok) and store.count() == 1
+    monkeypatch.undo()
+    assert store.revoke(dev) is True and not auth.TokenStore(f).valid(tok)
+
+
+def test_token_store_is_safe_across_threads(tmp_path):
+    # valid() runs on the event loop and may write last_seen; issue() and
+    # revoke() run in worker threads at the same time
+    import threading
+    f = tmp_path / auth.TOKENS_FILE
+    clk = types.SimpleNamespace(t=1_000_000.0)
+    store = auth.TokenStore(f, wall=lambda: clk.t)
+    toks = [store.issue("p%d" % i) for i in range(5)]
+    errors = []
+
+    def check():
+        try:
+            for _ in range(200):
+                clk.t += auth.SEEN_WRITE_EVERY      # every valid() writes
+                for t in toks:
+                    store.valid(t)
+        except Exception as e:                     # pragma: no cover
+            errors.append(e)
+
+    def churn():
+        try:
+            for i in range(100):
+                d = auth.device_id(auth.hash_token(store.issue("x%d" % i)))
+                store.revoke(d)
+        except Exception as e:                     # pragma: no cover
+            errors.append(e)
+    # switch threads as often as possible, with two writers: without the lock
+    # this loses revokes and trips "dictionary changed size during iteration"
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=check), threading.Thread(target=churn),
+                   threading.Thread(target=churn)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(old_interval)
+    assert errors == []
+    assert all(auth.TokenStore(f).valid(t) for t in toks) and store.count() == 5
+
+def test_old_token_file_keeps_every_phone_paired(tmp_path):
+    # the format before device records: {"devices": {hash: {paired, label}}}
+    f = tmp_path / auth.TOKENS_FILE
+    toks = ["old-token-one", "old-token-two"]
+    f.write_text(json.dumps({"devices": {
+        auth.hash_token(toks[0]): {"paired": "2026-01-02T10:00:00", "label": PIXEL_UA},
+        auth.hash_token(toks[1]): {"paired": "2026-01-03T10:00:00", "label": ""}}}))
+    f.chmod(0o600)
+    store = auth.TokenStore(f)
+    assert all(store.valid(t) for t in toks)
+    devs = store.devices()
+    assert [d["name"] for d in devs] == ["Chrome on Pixel 8", "Unknown device"]
+    assert devs[0]["paired"] == "2026-01-02T10:00:00"
+    # the first request rewrote it in the new format; nobody was unpaired
+    data = json.loads(f.read_text())
+    assert data["version"] == 2 and len(data["devices"]) == 2
+    assert all(r["last_seen"] for r in data["devices"].values())
+    assert all(auth.TokenStore(f).valid(t) for t in toks)
+    assert toks[0] not in f.read_text()
+    assert (f.stat().st_mode & 0o777) == 0o600
+    store.issue("new")
+    assert len(auth.TokenStore(f).devices()) == 3
 
 
 def test_oldest_tokens_are_dropped_past_the_cap(tmp_path, monkeypatch):
@@ -572,6 +881,206 @@ def test_a_paired_phone_can_forget_every_phone_itself_included(A):
     assert call(A, "GET", "/api/state", None, "", PHONE_IP, phone(mine))[0] == 401
 
 
+# -- one phone at a time ---------------------------------------------------------------
+def devices(A, host=KIOSK_IP, headers=None):
+    st, _, raw = asgi_http(A.app, "GET", "/api/auth/devices", host=host,
+                           headers=headers or kiosk_get())
+    return st, (json.loads(raw) if raw else None)
+
+
+def forget_one(A, dev_id, host=KIOSK_IP, headers=None):
+    return asgi_http(A.app, "POST", "/api/auth/devices/forget", host=host,
+                     headers=headers or kiosk_post(), body={"id": dev_id})
+
+
+def test_tv_and_paired_phones_list_the_phones(A):
+    a = A.auth_store.issue(PIXEL_UA)
+    b = A.auth_store.issue(IPHONE_UA, "Kitchen iPad")
+    st, j = devices(A)
+    assert st == 200 and j["this"] is None
+    assert [d["name"] for d in j["devices"]] == ["Chrome on Pixel 8", "Kitchen iPad"]
+    assert set(j["devices"][0]) == {"id", "name", "paired", "last_seen"}
+    st, j = devices(A, PHONE_IP, phone(b))
+    assert st == 200 and j["this"] == auth.device_id(auth.hash_token(b))
+    raw = json.dumps(j)
+    for t in (a, b):
+        assert t not in raw and auth.hash_token(t) not in raw
+
+
+def test_strangers_cannot_list_or_forget_one_phone(A):
+    tok = A.auth_store.issue()
+    dev = A.auth_store.devices()[0]["id"]
+    for host, h, want in (
+            (PHONE_IP, phone(), 401),
+            (PHONE_IP, phone("bogus"), 401),
+            (KIOSK_IP, {"Host": "127.0.0.1:8080"}, 401),                 # local program
+            (KIOSK_IP, {"Host": "127.0.0.1:8080", "Origin": "http://hotel.test"}, 403),
+            (PHONE_IP, phone(tok, Origin="http://evil.test"), 403)):
+        assert devices(A, host, h)[0] == want
+        hp = dict(h)
+        if "Origin" not in hp and hp.get("Host") == BOX:
+            hp["Origin"] = "http://" + BOX
+        assert forget_one(A, dev, host, hp)[0] == want
+    assert A.auth_store.valid(tok)
+
+
+def test_forget_one_phone_keeps_the_others_and_closes_its_sockets(A):
+    lost, mine = A.auth_store.issue("lost"), A.auth_store.issue("mine")
+    lost_id = auth.device_id(auth.hash_token(lost))
+
+    class Sock:
+        closed = None
+
+        async def close(self, code=1000):
+            self.closed = code
+    s_lost, s_mine = Sock(), Sock()
+    A._token_sockets[s_lost] = lost
+    A._token_sockets[s_mine] = mine
+    status, _, raw = forget_one(A, lost_id, PHONE_IP, phone(mine, method="POST"))
+    assert status == 200 and json.loads(raw) == {"ok": True}
+    assert s_lost.closed == 4401 and s_mine.closed is None
+    assert list(A._token_sockets) == [s_mine]
+    assert not A.auth_store.valid(lost) and A.auth_store.valid(mine)
+    assert call(A, "GET", "/api/state", None, "", PHONE_IP, phone(lost))[0] == 401
+    assert call(A, "GET", "/api/state", None, "", PHONE_IP, phone(mine))[0] == 200
+    assert forget_one(A, lost_id)[0] == 404           # already gone
+    assert forget_one(A, "")[0] == 404
+
+
+def test_pairing_with_a_name(A):
+    code = A.pairing.current()[0]
+    status, _, _ = asgi_http(A.app, "POST", "/api/auth/pair",
+                             headers=phone(method="POST", **{"User-Agent": PIXEL_UA}),
+                             body={"code": code, "name": "Living room phone"})
+    assert status == 200
+    assert [d["name"] for d in A.auth_store.devices()] == ["Living room phone"]
+    code = A.pairing.current()[0]
+    asgi_http(A.app, "POST", "/api/auth/pair",
+              headers=phone(method="POST", **{"User-Agent": PIXEL_UA}), body={"code": code})
+    assert A.auth_store.devices()[1]["name"] == "Chrome on Pixel 8"
+
+
+# -- pairing off: the Host must name the box (DNS rebinding) ---------------------------
+@pytest.mark.parametrize("host", [
+    "192.0.2.20:8080", "192.168.4.1:8080", "100.64.0.3:8080", "[fd7a:115c:a1e0::3]:8080",
+    "127.0.0.1:8080", "localhost:8080", "piellybox:8080", "PiellyBox.local:8080",
+    "piellybox.lan:8080", "piellybox.home.arpa:8080", "piellybox.tail1234.ts.net:8080",
+    "piellybox.tail1234.ts.net.:8080", "lounge-tv.local:8080", "piellybox", "192.0.2.20",
+])
+def test_pairing_off_accepts_the_box_s_own_names(A, host, monkeypatch):
+    monkeypatch.setattr(A, "_ts_dns_name", "piellybox.tail1234.ts.net", raising=False)
+    A.cfg.require_pairing = False
+    A.cfg.device_name = "lounge-tv"
+    h = {"Host": host, "Origin": "http://" + host, "Sec-Fetch-Site": "same-origin"}
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, h)[0] == 200
+    assert call(A, "POST", "/api/portal/close", None, "", PHONE_IP, h)[0] == 200
+    events, _ = asgi_ws(A.app, "/ws-remote", headers={"Host": host, "Origin": "http://" + host})
+    assert events[0] == ("accept",)
+
+
+@pytest.mark.parametrize("host", [
+    "evil.test:8080", "rebound.example.com:8080", "piellybox.example.com:8080",
+    "piellybox.local.example.com:8080", "ts.net:8080", "jellyfin.local:8080",
+    "local:8080", "",
+    # another tailnet's MagicDNS name (its owner controls that DNS), and box
+    # names with more than one label before a local suffix
+    "piellybox.attacker-tailnet.ts.net:8080", "piellybox.tail1234.ts.net.evil.ts.net:8080",
+    "localhost.evil.internal:8080", "piellybox.evil.local:8080",
+])
+@pytest.mark.parametrize("method, path, body, query", ROUTES)
+def test_pairing_off_refuses_other_host_names(A, host, method, path, body, query):
+    # a page at evil.test re-points its name at the box: same-origin with itself
+    A.cfg.require_pairing = False
+    h = {"Host": host, "Sec-Fetch-Site": "same-origin"}
+    if method != "GET":
+        h["Origin"] = "http://" + host
+    status, _, raw = call(A, method, path, body, query, PHONE_IP, h)
+    assert status == 403 and (b"host" in raw or not host)
+    assert A.wifi.connects == [] and A.wifi.ap is False
+
+
+@pytest.mark.parametrize("path", WS)
+def test_pairing_off_refuses_sockets_for_other_host_names(A, path):
+    A.cfg.require_pairing = False
+    events, sent = asgi_ws(A.app, path, headers={"Host": "rebound.example.com:8080",
+                                                 "Origin": "http://rebound.example.com:8080"})
+    assert ("accept",) not in events and sent == []
+
+
+def test_pairing_off_kiosk_and_pages_are_unchanged(A):
+    A.cfg.require_pairing = False
+    assert call(A, "GET", "/api/auth/code", None, "", KIOSK_IP, kiosk_get())[0] == 200
+    assert asgi_http(A.app, "GET", "/remote", headers={"Host": "evil.test:8080"})[0] == 200
+    assert asgi_http(A.app, "GET", "/health", headers={"Host": "evil.test:8080"})[0] == 200
+
+
+@pytest.mark.parametrize("path", ["/api/auth/status", "/api/auth/pair",
+                                  "/api/auth/show-code"])
+def test_pairing_on_pairing_routes_refuse_other_host_names(A, path):
+    # a rebinding page must not spend wrong codes from a LAN phone's address,
+    # pop the code on the TV, or get a token cookie for its own name
+    host = "rebound.example.com:8080"
+    h = {"Host": host, "Origin": "http://" + host, "Sec-Fetch-Site": "same-origin"}
+    code = A.pairing.current()[0]
+    method = "GET" if path == "/api/auth/status" else "POST"
+    status, headers, raw = call(A, method, path, {"code": code}, "", PHONE_IP, h)
+    assert status == 403 and b"host" in raw
+    assert not any(k.lower() == "set-cookie" for k, _ in headers)
+    assert A.pairing.fails == 0 and len(A.pairing.addrs) == 0
+    assert A.auth_store.count() == 0
+
+
+def test_pairing_on_wrong_codes_under_another_name_do_not_hold_up_the_phone(A):
+    host = "rebound.example.com:8080"
+    bad = {"Host": host, "Origin": "http://" + host, "Sec-Fetch-Site": "same-origin"}
+    for _ in range(auth.ADDR_FREE + 2):
+        call(A, "POST", "/api/auth/pair", {"code": "000000"}, "", PHONE_IP, bad)
+    code = A.pairing.current()[0]
+    status, _, _ = call(A, "POST", "/api/auth/pair", {"code": code}, "", PHONE_IP,
+                        phone(method="POST"))
+    assert status == 200
+
+
+def test_pairing_on_a_token_works_under_any_host_name(A):
+    # with pairing on a request needs a token, which a rebinding page cannot
+    # get (the pairing routes check the Host): other routes do not check it
+    tok = A.auth_store.issue()
+    h = {"Host": "piellybox.example.com", "Authorization": "Bearer " + tok}
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, h)[0] == 200
+    h = {"Host": "rebound.example.com:8080", "Sec-Fetch-Site": "same-origin"}
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, h)[0] == 401
+
+
+def test_box_host_knows_the_system_host_name(A, monkeypatch):
+    monkeypatch.setattr(A.socket, "gethostname", lambda: "den-box.example.com")
+    A.cfg.require_pairing = False
+    for host, want in (("den-box:8080", 200), ("den-box.local:8080", 200),
+                       ("den-box.example.com:8080", 403)):
+        assert call(A, "GET", "/api/scan", None, "", PHONE_IP,
+                    {"Host": host})[0] == want
+
+
+def test_box_host_knows_the_name_tailscale_gave_the_box(A, monkeypatch):
+    # MagicDNS de-duplicated "piellybox" to "piellybox-1": that name works once
+    # the poller has read it from `tailscale status`
+    monkeypatch.setattr(A, "_ts_dns_name", "", raising=False)
+    A.cfg.require_pairing = False
+    host = {"Host": "piellybox-1.tailnet-name.ts.net:8080"}
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 403
+    A.ts.dns_name = "piellybox-1.tailnet-name.ts.net"
+    A.observe()
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 200
+    # its first label counts as a box name too (piellybox-1.local)
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP,
+                {"Host": "piellybox-1.local:8080"})[0] == 200
+    # a later poll without an answer from tailscale keeps the name
+    A.ts.dns_name = ""
+    A.observe()
+    assert call(A, "GET", "/api/scan", None, "", PHONE_IP, host)[0] == 200
+    for other in ("piellybox-1.example.com:8080", "piellybox-1.other-tailnet.ts.net:8080"):
+        assert call(A, "GET", "/api/scan", None, "", PHONE_IP, {"Host": other})[0] == 403
+
+
 # -- pairing over HTTP --------------------------------------------------------------
 def pair(A, code, host=PHONE_IP, headers=None):
     return asgi_http(A.app, "POST", "/api/auth/pair", host=host,
@@ -615,13 +1124,49 @@ def test_expired_code_is_refused(A, monkeypatch):
 
 
 def test_wrong_codes_are_rate_limited(A):
+    # from many addresses: everyone is locked out
     code = A.pairing.current()[0]
     wrong = "000000" if code != "000000" else "111111"
+    a = addrs()
     for _ in range(auth.MAX_FAILS):
-        assert pair(A, wrong)[0] == 401
-    status, headers, raw = pair(A, code)
+        assert pair(A, wrong, host=next(a))[0] == 401
+    status, headers, raw = pair(A, code, host=next(a))
     assert status == 429 and int(dict(headers)["retry-after"]) > 0
     assert json.loads(raw)["retry_after"] > 0
+
+
+def test_one_guessing_phone_waits_and_the_others_pair(A):
+    code = A.pairing.current()[0]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(auth.ADDR_FREE):
+        assert pair(A, wrong)[0] == 401
+    status, headers, raw = pair(A, code)           # the guesser: refused
+    assert status == 429
+    wait = (auth.ADDR_WAIT_FIRST, auth.ADDR_WAIT_FIRST + 1)   # (real clock)
+    assert int(dict(headers)["retry-after"]) in wait
+    assert json.loads(raw)["retry_after"] in wait
+    st = json.loads(asgi_http(A.app, "GET", "/api/auth/status", headers=phone())[2])
+    assert st["retry_after"] in wait
+    other = "192.168.1.58"
+    st = json.loads(asgi_http(A.app, "GET", "/api/auth/status", host=other,
+                              headers=phone())[2])
+    assert st["retry_after"] == 0
+    assert pair(A, code, host=other)[0] == 200     # another phone pairs at once
+    # the TV's own code screen reports no wait for everyone
+    j = json.loads(asgi_http(A.app, "GET", "/api/auth/code", host=KIOSK_IP,
+                             headers=kiosk_get())[2])
+    assert j["retry_after"] == 0
+
+
+def test_tv_reset_lets_the_guessing_address_pair_again(A):
+    code = A.pairing.current()[0]
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(auth.ADDR_FREE):
+        pair(A, wrong)
+    assert pair(A, code)[0] == 429
+    j = json.loads(asgi_http(A.app, "POST", "/api/auth/code", host=KIOSK_IP,
+                             headers=kiosk_post())[2])
+    assert pair(A, j["code"])[0] == 200
 
 
 def test_tv_clears_a_lockout_with_a_fresh_code(A):
@@ -629,10 +1174,11 @@ def test_tv_clears_a_lockout_with_a_fresh_code(A):
     # *Pair a phone* (POST /api/auth/code) ends it and the new code works
     code = A.pairing.current()[0]
     wrong = "000000" if code != "000000" else "111111"
+    a = addrs()
     for _ in range(3):                         # several lockouts in a row
         A.pairing.locked_until = 0.0           # (the previous one ran out)
         for _ in range(auth.MAX_FAILS):
-            pair(A, wrong)
+            pair(A, wrong, host=next(a))
     assert A.pairing.lockouts == 3 and pair(A, code)[0] == 429
     status, _, raw = asgi_http(A.app, "POST", "/api/auth/code", host=KIOSK_IP,
                                headers=kiosk_post())
@@ -655,8 +1201,9 @@ def test_tv_reset_does_not_count_old_fails(A):
 def test_only_the_tv_can_clear_a_lockout(A):
     code = A.pairing.current()[0]
     wrong = "000000" if code != "000000" else "111111"
+    a = addrs()
     for _ in range(auth.MAX_FAILS):
-        pair(A, wrong)
+        pair(A, wrong, host=next(a))
     tok = A.auth_store.issue()
     for host, h in ((PHONE_IP, phone(method="POST")),
                     (PHONE_IP, phone(tok, method="POST")),              # even paired
@@ -854,7 +1401,62 @@ def test_cli_forget_phones(tmp_path):
 def test_cli_forget_phones_without_a_file(tmp_path):
     p, cfg, _ = _pbconfig(tmp_path, "forget-phones")
     assert p.returncode == 0, p.stderr
-    assert json.loads((cfg / auth.TOKENS_FILE).read_text()) == {"devices": {}}
+    assert json.loads((cfg / auth.TOKENS_FILE).read_text()) == {"version": 2, "devices": {}}
+
+
+def test_cli_lists_the_phones(tmp_path):
+    cfg = tmp_path / "etc"
+    cfg.mkdir()
+    p, _, _ = _pbconfig(tmp_path, "phones")
+    assert p.returncode == 0 and "no paired phones" in p.stdout
+    store = auth.TokenStore(cfg / auth.TOKENS_FILE)
+    a = store.issue(PIXEL_UA)
+    store.issue(IPHONE_UA, "Kitchen iPad")
+    p, _, log = _pbconfig(tmp_path, "phones")
+    assert p.returncode == 0, p.stderr
+    lines = p.stdout.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith(auth.device_id(auth.hash_token(a)))
+    assert "Chrome on Pixel 8" in lines[0] and "Kitchen iPad" in lines[1]
+    assert "paired 20" in lines[0] and "last seen 20" in lines[0]
+    assert a not in p.stdout and auth.hash_token(a) not in p.stdout
+    assert not log.exists()                         # listing restarts nothing
+
+
+def test_cli_lists_an_old_token_file(tmp_path):
+    cfg = tmp_path / "etc"
+    cfg.mkdir()
+    (cfg / auth.TOKENS_FILE).write_text(json.dumps({"devices": {
+        auth.hash_token("t"): {"paired": "2026-01-02T10:00:00", "label": "Old UA"},
+        auth.hash_token("u"): {"paired": "2026-01-03T10:00:00",
+                               "label": "Evil\u001b]0;pwned\u0007UA"}}}))
+    p, _, _ = _pbconfig(tmp_path, "phones")
+    assert p.returncode == 0, p.stderr
+    assert "Old UA" in p.stdout and "paired 2026-01-02T10:00:00" in p.stdout
+    assert "last seen ?" in p.stdout
+    assert "\x1b" not in p.stdout and "\x07" not in p.stdout and "Evil ]0;pwned UA" in p.stdout
+
+
+def test_cli_forgets_one_phone(tmp_path):
+    cfg = tmp_path / "etc"
+    cfg.mkdir()
+    store = auth.TokenStore(cfg / auth.TOKENS_FILE)
+    lost, kept = store.issue("lost"), store.issue("kept")
+    lost_id = auth.device_id(auth.hash_token(lost))
+    p, _, log = _pbconfig(tmp_path, "forget-phone", lost_id)
+    assert p.returncode == 0, p.stderr
+    assert lost_id in p.stdout
+    fresh = auth.TokenStore(cfg / auth.TOKENS_FILE)
+    assert not fresh.valid(lost) and fresh.valid(kept)
+    assert ((cfg / auth.TOKENS_FILE).stat().st_mode & 0o777) == 0o600
+    assert "restart piellybox-control.service" in log.read_text()
+    # the running app's store sees it on its next request
+    os.utime(cfg / auth.TOKENS_FILE, ns=(time.time_ns() + 10**9,) * 2)
+    assert not store.valid(lost) and store.valid(kept)
+    for bad in ([], ["nope"], [lost_id], [lost_id[:6]]):
+        p, _, _ = _pbconfig(tmp_path, "forget-phone", *bad)
+        assert p.returncode != 0
+    assert auth.TokenStore(cfg / auth.TOKENS_FILE).valid(kept)
 
 
 def test_cli_pairing_on_off(tmp_path):
@@ -879,6 +1481,31 @@ def test_cli_pairing_off_is_read_by_the_app(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONFIG_DIR", cfg)
     monkeypatch.setattr(config, "CONFIG_PATH", cfg / "config.yaml")
     assert config.Config.load().require_pairing is False
+
+
+def test_client_address_is_not_taken_from_forwarded_headers():
+    # uvicorn believes X-Forwarded-For from loopback by default: a page in the
+    # kiosk could then choose the address its wrong codes count under
+    unit = (ROOT / "services/piellybox-control.service").read_text()
+    exec_start = next(x for x in unit.splitlines() if x.startswith("ExecStart="))
+    assert "uvicorn app:app" in exec_start and "--no-proxy-headers" in exec_start
+    assert "proxy_headers=False" in (ROOT / "dev/run_dev.py").read_text()
+
+
+def test_forwarded_for_from_loopback_is_ignored_by_uvicorn_when_told():
+    # what --no-proxy-headers changes, through uvicorn's own middleware
+    from uvicorn.config import Config
+    seen = []
+
+    async def app(scope, receive, send):
+        seen.append(scope["client"][0])
+    for proxy_headers, want in ((True, "192.0.2.99"), (False, "127.0.0.1")):
+        cfg = Config(app, proxy_headers=proxy_headers)
+        cfg.load()
+        scope = {"type": "http", "client": ("127.0.0.1", 5), "scheme": "http",
+                 "headers": [(b"x-forwarded-for", b"192.0.2.99")]}
+        asyncio.run(cfg.loaded_app(scope, None, None))
+        assert seen[-1] == want
 
 
 # -- lifespan (#18) -----------------------------------------------------------------

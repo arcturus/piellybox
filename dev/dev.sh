@@ -14,6 +14,7 @@
 #   pdf             regenerate docs/PiellyBox-README.pdf from README.md
 #   portal-shots    recapture the captive-portal screenshots (simulated portal)
 #   return-shots    recapture the back-from-Jellyfin screenshots (menu, auto-return)
+#   phones-shots    recapture the phone remote and paired-phones screenshots
 #   tunnel [off]    manage the host 18080 -> guest 8080 phone-UI tunnel
 #   logs [-n N]     tail the control-app log in the guest
 #   clean           free guest disk (journal, apt/pip caches)
@@ -105,6 +106,9 @@ portal-shots)
 return-shots)
   PY=python3; [ -x "$ROOT/.venv-dev/bin/python" ] && PY="$ROOT/.venv-dev/bin/python"
   "$PY" "$ROOT/dev/return_shots.py" "$@" ;;
+phones-shots)
+  PY=python3; [ -x "$ROOT/.venv-dev/bin/python" ] && PY="$ROOT/.venv-dev/bin/python"
+  "$PY" "$ROOT/dev/phones_shots.py" "$@" ;;
 tunnel)
   if [ "${1:-on}" = "off" ]; then
     pkill -f "ssh .*-p 2222 .*-L 18080" 2>/dev/null && echo ">> tunnel stopped" || echo "(no tunnel running)"

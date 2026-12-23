@@ -762,7 +762,8 @@ def test_phone_remote_switches_the_tv_between_jellyfin_and_the_menu(K, chrome, s
 
     async def run():
         async with Cdp(chrome) as c:
-            await open_page(c, f"http://phone.test:{server}/remote")
+            # pairing off: only a name of the box's own gets in
+            await open_page(c, f"http://piellybox.local:{server}/remote")
             await until(c, "conn.textContent==='● live' && tvbar.classList.contains('show')")
             assert "PiellyBox menu" in await c.js("tvbtn.textContent")
             await c.js("tvbtn.click(); true")

@@ -318,8 +318,9 @@ Two ways to change a setting:
 
    `show` also prints `ts_hostname` (`tailscale.hostname`), which has no `set`
    key. Phone pairing (`require_pairing`) has its own commands:
-   `sudo piellybox-config pairing [on|off]` and
-   `sudo piellybox-config forget-phones` (see
+   `sudo piellybox-config pairing [on|off]`, `sudo piellybox-config phones`
+   (the paired phones and their ids), `sudo piellybox-config forget-phone
+   <id>` and `sudo piellybox-config forget-phones` (see
    [Phone as mouse + keyboard](#3-phone-as-mouse--keyboard)).
 
 2. **Edit the file** (`sudo nano /etc/piellybox/config.yaml`), then
@@ -375,8 +376,8 @@ Jellyfin is on the TV:
 
 - **TV remote:** press **Home** (the key the TV sends as *Root Menu*). The
   TV shows the PiellyBox menu: the status dots and *Back to Jellyfin*,
-  *Re-pick network*, *Edit server*, *Diagnostics*, *Pair a phone*, *Forget
-  paired phones*. It stays up until you choose something.
+  *Re-pick network*, *Edit server*, *Diagnostics*, *Pair a phone*, *Paired
+  phones*. It stays up until you choose something.
 - **Phone remote:** tap **⌂ PiellyBox menu on the TV** under the page's
   header (or **Home** on the ✚ Pad). While the box is not connected the
   button only brings the PiellyBox screen back to the TV, if Jellyfin is
@@ -585,23 +586,51 @@ code shown on the TV. Where the TV shows it:
   such as a hotel sign-in page: press Home on the TV remote first.
 
 A code works once and for 5 minutes; the TV shows the next one by itself.
-After 5 wrong codes in a row, codes are refused for a minute (longer if it
-happens again, up to an hour). Someone at the TV ends that wait: press
-**Pair a phone** with the TV remote, or let the hotspot or "This WiFi needs
-sign-in" screen come up again — the TV then shows a new code that works at
-once (*Show it* on a phone does not end the wait). Once paired, the phone
+Pair at the address the QR code or the TV shows, or at one of the box's own
+names (`piellybox.local`, below); a name your router hands out under another
+suffix (such as `piellybox.fritz.box`) gets *unknown host name*, which keeps
+web pages on other sites from pairing through a name of their own (DNS
+rebinding).
+You can type a name for the phone under the code (*Name this phone*); it is
+shown in the list of paired phones. Without one, the box names it after the
+browser and phone model ("Chrome on Pixel 8").
+
+A phone that types 3 wrong codes must wait 10 seconds before the next try,
+then 20, 40 and so on, up to an hour; other phones are not held up. After
+10 wrong codes in a row from any phones, codes are refused for everyone for
+a minute (longer if it happens again, up to an hour). Someone at the TV
+ends both waits: press **Pair a phone** with the TV remote, or let the
+hotspot or "This WiFi needs sign-in" screen come up again. The TV then
+shows a new code that works at once (*Show it* on a phone does not end the
+wait). Once paired, the phone
 stays paired, also after the box reboots —
 but per address: a phone paired on the setup hotspot (`192.168.4.1`) pairs
 again at the box's address on your WiFi, and again if that address changes.
 If the box forgets the phone (below), the page says so and asks for a new
 code.
 
-**Forgetting paired phones** (for example, one was lost): **Forget phones**
-at the top of the remote page on any paired phone, *Forget paired phones* on
-the TV's status screen, or `sudo piellybox-config forget-phones` over SSH.
-Every phone must pair again, the one you used too; open remotes are cut off
-at once. The TV's button is on its status screen: from Jellyfin, open the
-PiellyBox menu first (Home on the TV remote), or use a phone or SSH.
+**Forgetting a paired phone** (for example, one was lost):
+
+- on any paired phone: **Phones** at the top of the remote page lists the
+  paired phones with when each paired and was last used; **Forget** next to
+  one forgets that phone, **Forget every phone** forgets them all, the one
+  you are holding too;
+- on the TV: **Paired phones** on the status screen shows the same list,
+  with the date each one paired; ↑↓ picks a phone (a long list scrolls), OK
+  forgets it (after a confirmation), Back closes the list;
+- over SSH: `sudo piellybox-config phones` lists them with an id each,
+  `sudo piellybox-config forget-phone <id>` forgets one,
+  `sudo piellybox-config forget-phones` forgets them all.
+
+A forgotten phone must pair again; its open remote is cut off at once. The
+TV's list is on its status screen: from Jellyfin, open the PiellyBox menu
+first (Home on the TV remote), or use a phone or SSH. None of this has been
+tried on a real Pi or phone yet.
+
+<img src="screenshots/phones-remote.png" alt="the remote page's list of paired phones" width="300">
+<img src="screenshots/phones-tv.png" alt="the TV's list of paired phones" width="480">
+
+(Captured in the dev environment with `bash dev/dev.sh phones-shots`.)
 
 - **Touchpad** — drag to move the cursor (an orange dot on the TV shows exactly
   where you're pointing), tap to click, mouse wheel or the *Scroll* button for
@@ -651,6 +680,16 @@ paired phone's token. To turn pairing off on a home network you trust
 ```bash
 sudo piellybox-config pairing off     # `pairing on` turns it back on; `pairing` shows it
 ```
+
+With pairing off, open the remote at the box's IP address (`http://<pi-address>:8080/remote`)
+or at one of its own names: `piellybox`, `piellybox.local`, `piellybox.lan`,
+`piellybox.home.arpa`, `piellybox.internal` or the box's own tailnet name
+`piellybox.<your tailnet>.ts.net` (`piellybox` here stands for the box's host
+name, `device_name`, `tailscale.hostname` or the name Tailscale actually gave
+the box, such as `piellybox-1` when another device already had `piellybox`). Any other name, such as one your router hands out
+under another suffix, gets *unknown host name*: that refusal keeps web
+pages on other sites from reaching the box through a name of their own
+(DNS rebinding).
 
 The details and remaining limits are in
 [`architecture.md`](architecture.md#authentication-and-phone-pairing). Not
