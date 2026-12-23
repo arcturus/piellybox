@@ -6,7 +6,8 @@ Run (from the repo root):  python -m pytest tests -q
 The managers are test_portal's fakes (nothing shells out). Chrome maps the
 name `phone.test` to 127.0.0.1, so a page opened as http://phone.test:<port>/
 is a phone: loopback underneath, but its Host and Origin are not the TV's,
-exactly like a request tunnelled in. Skipped without a Chrome/Chromium binary
+exactly like a request tunnelled in. `piellybox.local` is mapped the same way:
+with pairing off only a name of the box's own is let in (DNS rebinding). Skipped without a Chrome/Chromium binary
 (set PIELLYBOX_CHROME to point at one).
 """
 import asyncio
@@ -25,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src" / "control_app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import auth  # noqa: E402
 import state as S  # noqa: E402
 from test_portal import A  # noqa: E402,F401 — fixture
 from test_remote_page import CHROME, Cdp, _free_port, needs_chrome  # noqa: E402
@@ -39,7 +41,7 @@ def chrome():
     profile = tempfile.mkdtemp(prefix="piellybox-chrome-")
     args = [CHROME, "--headless=new", f"--remote-debugging-port={port}",
             f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
-            "--host-resolver-rules=MAP phone.test 127.0.0.1",
+            "--host-resolver-rules=MAP phone.test 127.0.0.1, MAP piellybox.local 127.0.0.1",
             "--window-size=400,800", "about:blank"]
     if sys.platform.startswith("linux"):
         args.insert(1, "--no-sandbox")
@@ -197,7 +199,7 @@ def test_pairing_off_needs_no_code(A, chrome, server):
 
     async def run():
         async with Cdp(chrome) as c:
-            await open_page(c, f"http://phone.test:{server}/remote")
+            await open_page(c, f"http://piellybox.local:{server}/remote")
             await until(c, "conn.textContent==='● live'")
             assert not await c.js("pairbox.classList.contains('open')")
     asyncio.run(run())
@@ -241,10 +243,10 @@ def test_tv_page_opened_on_an_unpaired_device_says_what_it_is(A, chrome, server)
 def _lock_pairing(A):
     code = A.pairing.current()[0]
     wrong = "000000" if code != "000000" else "111111"
-    for _ in range(3):                       # an attacker on the LAN, again and again
+    for n in range(3):                       # attackers on the LAN, again and again
         A.pairing.locked_until = 0.0
-        for _ in range(5):
-            A.pairing.attempt(wrong)
+        for i in range(auth.MAX_FAILS):
+            A.pairing.attempt(wrong, f"192.0.2.{n * 50 + i + 1}")
     assert A.pairing.retry_after() > 0
 
 
@@ -306,7 +308,55 @@ def test_remote_hides_forget_when_pairing_is_off(A, chrome, server):
 
     async def run():
         async with Cdp(chrome) as c:
-            await open_page(c, f"http://phone.test:{server}/remote")
+            await open_page(c, f"http://piellybox.local:{server}/remote")
             await until(c, "conn.textContent==='● live'")
-            assert await c.js("document.getElementById('forget').style.display") == "none"
+            assert await c.js("document.getElementById('phones').style.display") == "none"
     asyncio.run(run())
+
+
+def test_remote_lists_the_phones_and_forgets_one(A, chrome, server):
+    lost = A.auth_store.issue("Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/126.0 Mobile Safari/537.36")
+    A.auth_store.issue("", "<b>Kitchen</b> tablet")
+
+    async def run():
+        async with Cdp(chrome) as c:
+            code = A.pairing.current()[0]
+            await open_page(c, f"http://phone.test:{server}/remote#code={code}")
+            await until(c, "conn.textContent==='● live'")
+            await c.js("document.getElementById('phones').click(); true")
+            await until(c, "phonelist.querySelectorAll('.phone').length===3")
+            names = await c.js("[...phonelist.querySelectorAll('.phone b')].map(b=>b.textContent).join('|')")
+            assert names.split("|")[0] == "Chrome on Pixel 8"
+            assert "<b>Kitchen</b> tablet" in names          # text, not HTML
+            assert await c.js("phonelist.querySelectorAll('.phone b b').length") == 0
+            assert await c.js("phonelist.querySelectorAll('.me').length") == 1
+            await c.js("window.confirm=()=>true; phonelist.querySelector('.phone button').click(); true")
+            await until(c, "phonelist.querySelectorAll('.phone').length===2")
+            assert not await c.js("pairbox.classList.contains('open')")
+    asyncio.run(run())
+    assert not A.auth_store.valid(lost) and A.auth_store.count() == 2
+
+
+def test_tv_lists_the_phones_and_forgets_one_with_the_remote_keys(A, chrome, server):
+    A.sm.cur = S.MachineState(state=S.State.TS_CONNECTING, ssid="Hotel")
+    first = A.auth_store.issue("", "First phone")
+    second = A.auth_store.issue("", "Second phone")
+
+    async def run():
+        async with Cdp(chrome) as c:
+            await open_page(c, f"http://127.0.0.1:{server}/")
+            await until(c, "document.getElementById('status').classList.contains('active')")
+            await c.js("document.querySelector('[data-act=phones]').click(); true")
+            await until(c, "document.getElementById('phonespanel').classList.contains('show')")
+            rows = await c.js("[...document.querySelectorAll('#phonerows .btn')].map(b=>b.textContent).join('|')")
+            assert rows.startswith("Forget First phone") and "Forget Second phone" in rows
+            assert "Forget every phone" in rows and rows.endswith("Close")
+            key = ("document.dispatchEvent(new KeyboardEvent('keydown',{key:%r})); true")
+            await c.js("window.confirm=()=>true; true")
+            await c.js(key % "ArrowDown")          # the second phone
+            await c.js(key % "Enter")
+            await until(c, "document.querySelectorAll('#phonerows .btn').length===3")
+            await c.js(key % "Escape")
+            await until(c, "!document.getElementById('phonespanel').classList.contains('show')")
+    asyncio.run(run())
+    assert A.auth_store.valid(first) and not A.auth_store.valid(second)

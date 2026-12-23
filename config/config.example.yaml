@@ -29,8 +29,10 @@ portal_probe_url: http://connectivitycheck.gstatic.com/generate_204
 # the code shown on the TV once before it can use the remote or change
 # settings. false: anyone on the same network (WiFi, hotspot, tailnet) can,
 # as in earlier versions — only for a network you trust.
-# `sudo piellybox-config pairing off|on`; `sudo piellybox-config forget-phones`
-# makes every paired phone pair again.
+# `sudo piellybox-config pairing off|on`; `sudo piellybox-config phones` lists
+# the paired phones, `forget-phone <id>` makes one pair again, `forget-phones`
+# every one. With false, the API also answers only requests addressed to the
+# box by IP address or by one of its own names (DNS-rebinding guard).
 require_pairing: true
 
 tailscale:

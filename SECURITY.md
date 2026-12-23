@@ -30,16 +30,20 @@ linked issues.
   device tokens cross the network in clear and anyone who can watch the
   traffic (an open WiFi, or anyone with the network's WPA2 passphrase) can
   copy a token and drive the box; a paired device can do everything the TV
-  can except see the hotspot passphrase; tokens are revoked all at once
-  (`sudo piellybox-config forget-phones`, *Forget phones* on any paired
-  phone's remote page, or the TV's status screen), not one by one; wrong
-  codes lock pairing for everyone, so someone on the network can block
-  pairing until someone at the TV presses *Pair a phone* (or the hotspot or
-  sign-in screen comes up), which ends the lockout; and
-  `require_pairing: false` in the config file
+  can except see the hotspot passphrase, and any paired device can list and
+  revoke the others (one at a time or all at once, as can the TV's status
+  screen and `sudo piellybox-config forget-phone <id>` /
+  `forget-phones`); wrong codes slow down the address that sends them, but
+  someone with many addresses (or one address for about 20 minutes) can
+  still lock pairing for everyone until someone at the TV presses *Pair a
+  phone* (or the hotspot or sign-in screen comes up), which ends the
+  lockout; and `require_pairing: false` in the config file
   (`sudo piellybox-config pairing off`) brings back the open behaviour of
   earlier versions, where anyone on the network (WiFi, hotspot, tailnet)
-  could drive the box. Pages are sent with `X-Frame-Options: DENY` and
+  could drive the box. With pairing off the API still answers only
+  requests addressed to the box by IP address or by one of its own names,
+  so a web page that re-points its own name at the box (DNS rebinding)
+  is refused. Pages are sent with `X-Frame-Options: DENY` and
   `Content-Security-Policy: frame-ancestors 'none'`, so another site cannot
   frame them (clickjacking). The kiosk's Chromium shows pages PiellyBox does
   not control (captive-portal sign-in pages, Jellyfin); they do not get the

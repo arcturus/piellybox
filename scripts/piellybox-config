@@ -12,6 +12,8 @@
 #   sudo piellybox-config set ap_ssid MyBox-Setup
 #   sudo piellybox-config set ap_passphrase "something-long"     ("" = open)
 #   sudo piellybox-config new-ap-passphrase   (a new random one; prints it)
+#   sudo piellybox-config phones          (the paired phones: id, name, when)
+#   sudo piellybox-config forget-phone <id>  (that phone must pair again)
 #   sudo piellybox-config forget-phones   (every paired phone must pair again)
 #   sudo piellybox-config pairing [on|off]  (phones need the TV's code; off =
 #                                        anyone on the network, no pairing)
@@ -235,18 +237,50 @@ elif mode == "gen":
     print(new_passphrase())
 elif mode == "check":
     print(clean(args[0], args[1]))
-elif mode == "forget":
-    # every paired phone's token goes (epic #1): the same file the control
-    # app reads (auth.TOKENS_FILE), emptied atomically, owner and mode kept
+elif mode in ("forget", "phones", "forgetone"):
+    # paired phones (epic #1): the same file the control app reads
+    # (auth.TOKENS_FILE): {"version": 2, "devices": {<sha256 of the token>:
+    # {name, paired, last_seen, label}}}; a phone's id is the first 12 hex
+    # digits of that hash (auth.device_id). Written atomically, owner and
+    # mode kept.
     import json
     tp = os.path.join(d, "paired-phones.json")
     try:
         with open(tp) as f:
-            n = len((json.load(f) or {}).get("devices") or {})
+            devices = (json.load(f) or {}).get("devices") or {}
+        if not isinstance(devices, dict):
+            raise ValueError
+    except FileNotFoundError:
+        devices = {}
     except (OSError, ValueError, AttributeError):
-        n = 0
-    write_atomic(tp, lambda f: json.dump({"devices": {}}, f))
-    print(n)
+        if mode != "forget":
+            sys.exit(f"{tp} is unreadable; 'forget-phones' empties it")
+        devices = {}
+    if mode == "forget":
+        write_atomic(tp, lambda f: json.dump({"version": 2, "devices": {}}, f))
+        print(len(devices))
+    elif mode == "phones":
+        if not devices:
+            print("no paired phones")
+        recs = sorted(((h, r if isinstance(r, dict) else {}) for h, r in devices.items()),
+                      key=lambda x: str(x[1].get("paired") or ""))
+        def text(v):
+            # printable only: names come from phones (no terminal escapes)
+            return " ".join("".join(c if c.isprintable() else " " for c in str(v)).split())
+        for h, r in recs:
+            name = text(r.get("name") or r.get("label") or "unknown device")
+            print(f"{text(h)[:12]}  {name[:40]:<40}  paired {text(r.get('paired') or '?')}"
+                  f"  last seen {text(r.get('last_seen') or '?')}")
+    else:
+        if len(args) != 1 or not re.fullmatch(r"[0-9a-f]{12}", args[0]):
+            sys.exit("usage: piellybox-config forget-phone <id>  (12 characters, "
+                     "from 'piellybox-config phones')")
+        gone = [h for h in devices if h[:12] == args[0]]
+        if not gone:
+            sys.exit(f"no paired phone with id {args[0]}")
+        for h in gone:
+            del devices[h]
+        write_atomic(tp, lambda f: json.dump({"version": 2, "devices": devices}, f, indent=1))
 elif mode == "pairing":
     # require_pairing (default true): phones must pair with the TV's code
     if not args:
@@ -374,6 +408,16 @@ case "$cmd" in
     echo "forgot $n paired phone(s); each must pair again with the code on the TV"
     apply_changes paired_phones
     ;;
+  phones)
+    cfg phones
+    ;;
+  forget-phone)
+    # revoke one paired phone; the app refuses its token from the next
+    # request, and the restart closes its open connections
+    cfg forgetone "${2:-}"
+    echo "forgot paired phone $2; it must pair again with the code on the TV"
+    apply_changes paired_phones
+    ;;
   pairing)
     case "${2:-}" in
       "") echo "phone pairing: $(cfg pairing)" ;;
@@ -433,6 +477,6 @@ case "$cmd" in
     apply_changes "${keys[@]}"
     ;;
   *)
-    echo "usage: piellybox-config show | get <key> | setup | new-ap-passphrase | forget-phones | pairing [on|off] | set <$KEYS> <value>" >&2
+    echo "usage: piellybox-config show | get <key> | setup | new-ap-passphrase | phones | forget-phone <id> | forget-phones | pairing [on|off] | set <$KEYS> <value>" >&2
     exit 1;;
 esac

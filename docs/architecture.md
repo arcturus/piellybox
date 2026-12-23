@@ -546,9 +546,10 @@ config.
 
 The config writers — `config.py`'s `_write` and the same code in
 `piellybox-config`, which an admin runs with `sudo` (also for
-`paired-phones.json` on `forget-phones`) — no longer write through a fixed
-temporary name: they create a new file with a random name in the directory
-(`mkstemp`: `O_CREAT|O_EXCL`, so never an existing name or a symbolic link
+`paired-phones.json` on `forget-phones` / `forget-phone`) — no longer write
+through a fixed temporary name, and neither does the control app's writer of
+`paired-phones.json` (`auth.TokenStore._write`): they create a new file with
+a random name in the directory (`mkstemp`: `O_CREAT|O_EXCL`, so never an existing name or a symbolic link
 `piellybox` put there), set owner and mode 600 on the open descriptor
 (`fchown`/`fchmod`, never by name) and rename it over the target (a link at
 `config.yaml` itself is replaced, not followed). So an admin's
@@ -715,6 +716,33 @@ sent to (`Host`), and without one `Sec-Fetch-Site` must be absent,
 `same-origin` or `none`. A refused WebSocket is turned down before the
 upgrade (HTTP 403).
 
+**Host names with pairing off** (`_box_host`). With `require_pairing: false`
+there is no token to stop DNS rebinding: a page on another site that
+re-points its own name at the box's address is same-origin with itself, so
+the same-site rule lets it through. So with pairing off every API route and
+both WebSockets also need a `Host` header that names the box (otherwise HTTP
+403, "unknown host name"; a WebSocket is refused before the upgrade):
+
+- any IP address, IPv4 or IPv6, with or without the port: the LAN address,
+  the tailnet address, the hotspot's `192.168.4.1`, `127.0.0.1`. A rebinding
+  page always has a name; a page whose origin is an address is a page of
+  whatever answers at that address;
+- `localhost`, the system host name (first label of `gethostname()`),
+  `device_name` and `tailscale.hostname`;
+- one of those names followed by `.local` (mDNS), `.lan`, `.home.arpa`,
+  `.internal` or `.ts.net` (MagicDNS: `piellybox.<tailnet>.ts.net`), e.g.
+  `piellybox.local`. Nobody can register such a name in public DNS (`ts.net`
+  is Tailscale's), so a rebinding page cannot use one. A trailing dot is
+  ignored.
+
+Any other name is refused, including `<box name>.<a public domain>` and
+names a home router hands out under another suffix (for example
+`piellybox.fritz.box`): with pairing off, open the box by its address or one
+of the names above. There is no config key to add names. The pages,
+`/health` and the kiosk are not affected, and with pairing on the `Host` is
+not checked: every request then needs a token, which a rebinding page does
+not have (the cookie belongs to the box's own address).
+
 **Routes.**
 
 | Route | Who |
@@ -723,14 +751,14 @@ upgrade (HTTP 403).
 | `GET /api/auth/status`, `POST /api/auth/pair`, `POST /api/auth/show-code` | anyone, same-site only |
 | `GET /api/auth/code`, `POST /api/auth/code` (fresh code, ends a lockout), `GET /api/qr/pair`, `GET /api/qr/hotspot` | the kiosk only (403 otherwise) |
 | `GET /api/state` | kiosk, paired device, or a local program |
-| everything else: `POST /api/auth/forget`, `GET/PUT /api/config`, `POST /api/pair`, `POST /api/ap`, `GET /api/scan`, `GET /api/qr`, `POST /api/portal/*`, `POST /api/kiosk/*`, unknown paths (`/docs`, `/openapi.json`) | kiosk or paired device (401 otherwise; 403 from another site) |
+| everything else: `POST /api/auth/forget`, `GET /api/auth/devices`, `POST /api/auth/devices/forget`, `GET/PUT /api/config`, `POST /api/pair`, `POST /api/ap`, `GET /api/scan`, `GET /api/qr`, `POST /api/portal/*`, `POST /api/kiosk/*`, unknown paths (`/docs`, `/openapi.json`) | kiosk or paired device (401 otherwise; 403 from another site) |
 | `WS /ws`, `WS /ws-remote` | kiosk or paired device; otherwise accepted and closed at once with code **4401** (from another site: refused, HTTP 403) |
 
 `GET /api/config` still gives `ap_passphrase` only to the kiosk, and never
 returns the Tailscale auth key or WiFi passwords (only the network names).
 With `require_pairing: false` every route that needs a token is open again
-(the behaviour of earlier versions); the same-site rule and the kiosk-only
-routes stay.
+(the behaviour of earlier versions) to requests whose `Host` names the box
+(above); the same-site rule and the kiosk-only routes stay.
 
 **The code on the TV** (`auth.Pairing`): 6 decimal digits from Python's
 `secrets`, shown as `123 456`, valid for 5 minutes (`CODE_TTL`) and for one
@@ -743,22 +771,41 @@ screen button, or when a phone asks — below). It travels in the URL's
 `#fragment`, which browsers never send to the server, so it is not in any
 access log; the pages remove it from the address bar.
 
-**Wrong codes** are rate limited for everyone together (an attacker can use
-many addresses): 5 wrong codes in a row (`MAX_FAILS`) void the code on the
-TV and refuse every code (HTTP 429, `Retry-After`) for 60 s, doubling with
-each further lockout up to an hour, until a phone pairs successfully. That
-bounds a guesser to about 5 tries an hour against a fresh 1-in-a-million
-code each time. The flip side: someone on the network (another guest, or a
-web page on a LAN phone using DNS rebinding) can keep pairing locked. So
-someone at the TV ends a lockout: the TV page sends `POST /api/auth/code`
+**Wrong codes** are limited in two ways (`auth.Pairing`). An answer refused
+by either one (HTTP 429 with `Retry-After`; `retry_after` in the body) is
+not checked and not counted.
+
+- *Per client address.* Each address may send 3 wrong codes (`ADDR_FREE`)
+  without waiting. From the 3rd on, each wrong code makes that address wait
+  10 s (`ADDR_WAIT_FIRST`), then 20 s, 40 s, and so on up to an hour
+  (`ADDR_WAIT_MAX`). Other addresses are not held up. IPv6 addresses count
+  by their /64, since a LAN client can pick any address in its own /64; an
+  IPv4-mapped address counts as the IPv4 one. At most 256 addresses are
+  kept (`MAX_ADDRS`; the one with the oldest wrong code goes first), each
+  for a day after its last wrong code (`ADDR_FORGET`). A right code clears
+  that address's count. `GET /api/auth/status` reports the caller's own
+  wait. The address is the connection's own: the app runs with uvicorn's
+  `--no-proxy-headers` (`piellybox-control.service`, `dev/run_dev.py`), so
+  an `X-Forwarded-For` header, which uvicorn would otherwise believe from
+  loopback, cannot choose it.
+- *For everyone together*, since an attacker can use many addresses: 10
+  wrong codes in a row from any addresses (`MAX_FAILS`) void the code on
+  the TV and refuse every code for 60 s, doubling with each further
+  lockout up to an hour, until a phone pairs successfully. That bounds
+  guessing to about 10 tries an hour against a fresh 1-in-a-million code
+  each time. One address alone reaches the 10 only after about 20 minutes
+  of waits (10 + 20 + … + 640 s), and then locks the others out for 60 s;
+  its next 10 take hours.
+
+Someone at the TV clears both: the TV page sends `POST /api/auth/code`
 (kiosk only; `Pairing.reset`) when *Pair a phone* is pressed with the TV
-remote and when the hotspot or captive-portal screen comes up, which clears
-the lockout and the wrong-code counts and makes a new code. A phone's
-*Show it* request (below) only opens the panel and never resets anything.
-Each reset gives a guesser at most 5 more tries against a new code, and
-needs someone (or a state change) at the TV. Restarting the control app
-also clears it. There is no per-address limit: on a shared network an
-attacker can use several addresses, so it would not stop the lockout.
+remote and when the hotspot or captive-portal screen comes up, which ends
+the lockout, forgets every address's wrong codes and makes a new code. A
+phone's *Show it* request (below) only opens the panel and never resets
+anything. Restarting the control app also clears both. The box sees each
+phone's own address on the LAN and the tailnet; on the hotspot every phone
+has its own DHCP address too. Behind NAT or a proxy (not a set-up the box
+has) all clients would share one address and one count.
 
 **Asking for the code from a phone.** A phone that is not paired can press
 *No code on the TV? Show it* (`POST /api/auth/show-code`, once per 10 s for
@@ -772,24 +819,65 @@ it; the phone is told to press Home on the TV remote first.
 **Device tokens** (`auth.TokenStore`): 32 random bytes (`secrets.token_urlsafe`),
 given to the phone once as an `HttpOnly`, `SameSite=Strict` cookie that lasts
 400 days (refreshed whenever the phone checks `/api/auth/status`), never
-shown to page scripts. The box keeps only their SHA-256, with the pairing
-date and the phone's User-Agent, in `/etc/piellybox/paired-phones.json`
-(mode 600, owner kept as the directory's, i.e. the `piellybox` service
-user; at most 50, oldest dropped). Tokens do not expire on the box; they
-survive reboots. The file is re-read whenever it changes on disk, so a
-revocation from the command line counts on the next request. A file that
-cannot be read pairs nobody.
+shown to page scripts. The box keeps only their SHA-256, each with a device
+record, in `/etc/piellybox/paired-phones.json` (mode 600, owner kept as the
+file's or else the directory's, i.e. the `piellybox` service user; at most
+50, oldest dropped):
 
-**Forget paired phones.** `POST /api/auth/forget` (kiosk or paired device),
-from the TV's status screen (*Forget paired phones*) or from *Forget phones*
-on any paired phone's remote page, and `sudo piellybox-config forget-phones`
-empty the token file, the calling phone's token too. The TV's button is
-on its status screen (`ts_connecting`, and the menu reached from Jellyfin
-with the return key, see [Return from Jellyfin](#return-from-jellyfin)); a
-lost phone can also be revoked from another paired phone or over SSH. Letting a paired phone forget phones
-grants nothing new: it can already do everything the TV can. The app also closes every WebSocket a
-token opened (code 4401); the CLI restarts the control app, which drops them
-too. A socket's token is checked again on every message it sends.
+```json
+{"version": 2, "devices": {"<sha256 of the token>": {
+  "name": "Chrome on Pixel 8", "paired": "2026-12-23T10:00:00",
+  "last_seen": "2026-12-23T18:30:00", "label": "<User-Agent at pairing>"}}}
+```
+
+`name` is what was typed in *Name this phone* on the remote page's pairing
+form, or else made from the User-Agent ("Chrome on Pixel 8", "Safari on
+iPhone"). `last_seen` is the last request with the token; it is kept in
+memory and written to the file at most once an hour per phone
+(`SEEN_WRITE_EVERY`), so the SD card is not written on every request.
+Times are the box's local time. A phone's **id** in lists and revocation is
+the first 12 hex digits of the hash (`auth.device_id`): not the token, and
+not enough of the hash to stand for it. The file before device records
+(`{"devices": {hash: {"paired", "label"}}}`, no `version`) is read as it is:
+every phone in it stays paired, its name is made from the stored
+User-Agent, and the next write (that phone's next request, or any pairing)
+adds the new fields. Tokens do not expire on the box; they survive reboots.
+The file is re-read whenever it changes on disk, so a revocation from the
+command line counts on the next request. A file that cannot be read pairs
+nobody. It is written like `config.yaml`: a new file with a random name in
+the same directory (`mkstemp`), mode and owner set on the open descriptor,
+renamed over the old one.
+
+**Paired phones, one by one.** `GET /api/auth/devices` (kiosk or paired
+device) lists them: `{"devices": [{"id", "name", "paired", "last_seen"}],
+"this": <the caller's id, or null for the TV>}`. `POST
+/api/auth/devices/forget` with `{"id": …}` (kiosk or paired device) revokes
+one (404 if there is no such phone) and closes the WebSockets its token
+opened (code 4401). Where:
+
+- the TV: *Paired phones* on the status screen opens a list (↑↓, OK forgets
+  the selected phone after a confirmation, *Forget every phone*, *Close*,
+  Back closes);
+- the remote page: *Phones* at the top lists them, marks *this phone*, and
+  has *Forget* on each and *Forget every phone*;
+- SSH: `sudo piellybox-config phones` lists id, name, paired and last-seen
+  times; `sudo piellybox-config forget-phone <id>` revokes one and restarts
+  the control app.
+
+A paired phone can see every paired phone's name and times and revoke any
+of them, as it could already revoke all of them at once.
+
+**Forget every paired phone.** `POST /api/auth/forget` (kiosk or paired device),
+from *Forget every phone* in the TV's or the remote page's list, and
+`sudo piellybox-config forget-phones` empty the token file, the calling
+phone's token too. The TV's list is on its status screen (`ts_connecting`,
+and the menu reached from Jellyfin with the return key, see
+[Return from Jellyfin](#return-from-jellyfin)); a lost phone can also be
+revoked from another paired phone or over SSH. Letting a paired phone forget
+phones grants nothing new: it can already do everything the TV can. The app
+also closes every WebSocket a token opened (code 4401); the CLI restarts the
+control app, which drops them too. A socket's token is checked again on
+every message it sends.
 
 **Pages.** `remote.html` and `pair.html` ask `GET /api/auth/status` first:
 not paired → a code field (pre-filled from a QR's `#code=…`, which pairs
@@ -805,9 +893,12 @@ network in clear, so anyone who can watch the WiFi traffic (an open hotel
 network, a shared WPA2 passphrase) can copy a token. Pairing is
 all-or-nothing: a paired phone can do everything the TV page can except see
 the hotspot passphrase, show the code or clear a pairing lockout. With
-pairing off, a page on another site that re-points its own name at the box
-(DNS rebinding) is not stopped by the same-site rule. The lockout above can
-be used to block pairing until someone at the TV presses *Pair a phone*.
+pairing off, the box has only the `Host` allowlist above against DNS
+rebinding, and anyone who reaches it by address can use it. Someone with
+many addresses (or one address for about 20 minutes) can still lock pairing
+for everyone until someone at the TV presses *Pair a phone*. None of the
+limiter, the device list or the `Host` allowlist has run on a real Pi or
+phone yet: only in tests and headless Chrome.
 
 **Chromium's DevTools port.** The kiosk drives its page through CDP on port
 9222 (`--remote-debugging-port=9222` in `scripts/kiosk-session.sh`; the
@@ -882,8 +973,9 @@ country when the file names none), `scripts/piellybox-config`
 (`show` / `set` for `jellyfin_url`, `jellyfin_address`, `home_node`,
 `ts_auth_key`, `wifi_country`, `ap_ssid`, `ap_passphrase`, `ap_auto_start`,
 `ap_idle_stop`, `portal_probe_url`, plus `new-ap-passphrase`, `pairing
-on|off` for `require_pairing`, and `forget-phones`, which empties
-`paired-phones.json` next to the config file;
+on|off` for `require_pairing`, `phones` (lists `paired-phones.json` next to
+the config file), `forget-phone <id>`, which removes one phone from it, and
+`forget-phones`, which empties it;
 atomic write, then restarts the control app, and the kiosk when
 `jellyfin_address` changes), the control app itself (atomic rewrite when a network is paired,
 the auth key is used, or the server is edited from the TV), and for the

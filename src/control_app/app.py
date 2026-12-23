@@ -17,7 +17,9 @@ Serves:
 Who may call what (epic #1, see _deny and docs/architecture.md): the TV's own
 page (the "kiosk": loopback, the UI's own origin and Host) needs no token;
 anything else needs a device token from pairing, unless require_pairing is
-off in config.yaml. Requests from another site are refused either way.
+off in config.yaml. Requests from another site are refused either way, and
+with pairing off so are requests whose Host is not one of the box's own
+names or an IP address (_box_host: DNS rebinding).
 
 On the Pi, piellybox-control.service runs this under systemd and
 piellybox-kiosk.service points Chromium --kiosk at http://127.0.0.1:8080. The
@@ -790,7 +792,10 @@ app = FastAPI(title="PiellyBox control", lifespan=_lifespan)
 #   or `Authorization: Bearer`).
 # - anybody else: only the pages, /health and the pairing endpoints.
 # Requests from another site (Origin / Sec-Fetch-Site) are refused on every
-# API route and WebSocket, also when require_pairing is off.
+# API route and WebSocket, also when require_pairing is off. With pairing off
+# there is no token to stop a page that re-points its own name at the box
+# (DNS rebinding: same-origin with itself), so its Host must also name the box
+# (_box_host).
 # ---------------------------------------------------------------------------
 auth_store = auth.TokenStore(lambda: _config.CONFIG_DIR / auth.TOKENS_FILE)
 
@@ -898,6 +903,51 @@ def _same_origin(conn: HTTPConnection) -> bool:
     return conn.headers.get("sec-fetch-site") in (None, "same-origin", "none")
 
 
+# name suffixes under which one of the box's own names may be reached: mDNS,
+# home-router names, and the tailnet's MagicDNS (<name>.<tailnet>.ts.net).
+# None of these can be registered by a stranger in public DNS (*.ts.net is
+# Tailscale's), so a rebinding page cannot have such a name.
+_LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".ts.net")
+
+
+def _host_name(conn: HTTPConnection) -> str:
+    """The name in the Host header, without the port, lower case."""
+    h = conn.headers.get("host", "").strip().lower()
+    if h.startswith("["):                       # [v6]:port
+        return h[1:h.find("]")] if "]" in h else ""
+    return h.rsplit(":", 1)[0].rstrip(".") if h.count(":") <= 1 else h
+
+
+def _box_names() -> set[str]:
+    names = {"localhost", socket.gethostname().split(".")[0], cfg.device_name,
+             cfg.ts_hostname}
+    return {n.strip().lower() for n in names if n and n.strip()}
+
+
+def _box_host(conn: HTTPConnection) -> bool:
+    """Does the Host header name this box? (The DNS-rebinding guard for when
+    pairing is off.)
+
+    Yes for any IP address (a rebinding page has a name, not an address: its
+    origin would be the address itself, i.e. the box), `localhost`, the
+    system host name, `device_name` and `tailscale.hostname`, each also with
+    one of _LOCAL_SUFFIXES after it (`piellybox.local`,
+    `piellybox.tail1234.ts.net`). No for any other name, and for no Host."""
+    name = _host_name(conn)
+    if not name:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    names = _box_names()
+    if name in names:
+        return True
+    first, _, rest = name.partition(".")
+    return first in names and any(("." + rest).endswith(s) for s in _LOCAL_SUFFIXES)
+
+
 def _token(conn: HTTPConnection) -> str | None:
     h = conn.headers.get("authorization", "")
     if h[:7].lower() == "bearer ":
@@ -930,6 +980,9 @@ def _deny(conn: HTTPConnection) -> Response | None:
     if not _same_origin(conn):
         return JSONResponse({"ok": False, "error": "request from another site refused"},
                             status_code=403)
+    if not cfg.require_pairing and not _box_host(conn):
+        return JSONResponse({"ok": False, "error": "unknown host name; use the box's "
+                             "address or name"}, status_code=403)
     if path in _PAIRING_API:
         return None
     if path in _KIOSK_API:
@@ -985,7 +1038,7 @@ async def _ws_admit(socket: WebSocket) -> tuple[bool, bool, str | None]:
     accepted and closed at once with code 4401, so the page can tell "pair
     again" apart from a dropped connection.
     """
-    if not _same_origin(socket):
+    if not _same_origin(socket) or not (cfg.require_pairing or _box_host(socket)):
         await socket.close(code=4403)
         return False, False, None
     kiosk = _from_kiosk(socket)
@@ -1005,17 +1058,33 @@ def _still_paired(tok: str | None) -> bool:
     return tok is None or not cfg.require_pairing or auth_store.valid(tok)
 
 
-async def _forget_phones() -> int:
-    """Revoke every device token and close the sockets they opened."""
-    n = await asyncio.to_thread(auth_store.revoke_all)
-    for s in list(_token_sockets):
+async def _close_token_sockets(dev_id: str | None = None) -> None:
+    """Close the sockets device tokens opened: every one, or one device's."""
+    for s, tok in list(_token_sockets.items()):
+        if dev_id is not None and auth.device_id(auth.hash_token(tok)) != dev_id:
+            continue
         _token_sockets.pop(s, None)
         try:
             await s.close(code=4401)
         except Exception:  # noqa: BLE001 — already gone
             pass
+
+
+async def _forget_phones() -> int:
+    """Revoke every device token and close the sockets they opened."""
+    n = await asyncio.to_thread(auth_store.revoke_all)
+    await _close_token_sockets()
     log.info("forgot %d paired phone(s)", n)
     return n
+
+
+async def _forget_phone(dev_id: str) -> bool:
+    """Revoke one device's token and close the sockets it opened."""
+    if not await asyncio.to_thread(auth_store.revoke, dev_id):
+        return False
+    await _close_token_sockets(dev_id)
+    log.info("forgot paired phone %s", dev_id)
+    return True
 
 
 def _set_token_cookie(resp: Response, token: str) -> None:
@@ -1370,11 +1439,18 @@ async def api_qr_hotspot(request: Request) -> Response:
 #                             any lockout, new code
 #   GET  /api/qr/pair         TV only: QR of the setup page / remote + code
 #   POST /api/auth/forget     TV or a paired phone: forget every paired phone
+#   GET  /api/auth/devices    TV or a paired phone: the paired phones
+#   POST /api/auth/devices/forget  TV or a paired phone: forget one phone {id}
 # The code travels in the QR's #fragment, which browsers never send to the
 # server: it does not end up in any access log.
 # ---------------------------------------------------------------------------
 class CodePayload(BaseModel):
     code: str = ""
+    name: str = ""       # what the person calls this phone (optional)
+
+
+def _client(conn: HTTPConnection) -> str | None:
+    return conn.client.host if conn.client else None
 
 
 @app.get("/api/auth/status")
@@ -1384,7 +1460,7 @@ async def api_auth_status(request: Request) -> JSONResponse:
     resp = JSONResponse({
         "required": cfg.require_pairing,
         "paired": (not cfg.require_pairing) or _from_kiosk(request) or valid,
-        "retry_after": pairing.retry_after(),
+        "retry_after": pairing.retry_after(_client(request)),
     })
     if valid and tok and request.cookies.get(auth.COOKIE) == tok:
         _set_token_cookie(resp, tok)   # in use: keep it from running out
@@ -1393,17 +1469,18 @@ async def api_auth_status(request: Request) -> JSONResponse:
 
 @app.post("/api/auth/pair")
 async def api_auth_pair(p: CodePayload, request: Request) -> JSONResponse:
-    res = pairing.attempt(p.code)
+    addr = _client(request)
+    res = pairing.attempt(p.code, addr)
     if res == "locked":
-        wait = pairing.retry_after()
+        wait = pairing.retry_after(addr)
         return JSONResponse({"ok": False, "error": "too many wrong codes",
                              "retry_after": wait},
                             status_code=429, headers={"Retry-After": str(wait)})
     if res != "ok":
         return JSONResponse({"ok": False, "error": "wrong or expired code",
-                             "retry_after": pairing.retry_after()}, status_code=401)
+                             "retry_after": pairing.retry_after(addr)}, status_code=401)
     token = await asyncio.to_thread(
-        auth_store.issue, request.headers.get("user-agent", ""))
+        auth_store.issue, request.headers.get("user-agent", ""), p.name)
     log.info("a phone was paired (%d paired now)", auth_store.count())
     resp = JSONResponse({"ok": True})
     _set_token_cookie(resp, token)
@@ -1451,6 +1528,26 @@ async def api_qr_pair(target: str = Query("remote", alias="for")) -> Response:
 @app.post("/api/auth/forget")
 async def api_auth_forget() -> dict:
     return {"ok": True, "forgotten": await _forget_phones()}
+
+
+class DevicePayload(BaseModel):
+    id: str = ""
+
+
+@app.get("/api/auth/devices")
+async def api_auth_devices(request: Request) -> dict:
+    """The paired phones (id, name, paired, last_seen) and which one is the
+    caller ("this", null for the TV). Never a token or a whole hash."""
+    tok = _token(request)
+    mine = auth.device_id(auth.hash_token(tok)) if tok and auth_store.valid(tok) else None
+    return {"devices": auth_store.devices(), "this": mine}
+
+
+@app.post("/api/auth/devices/forget")
+async def api_auth_device_forget(p: DevicePayload) -> JSONResponse:
+    if not await _forget_phone(p.id):
+        return JSONResponse({"ok": False, "error": "no such paired phone"}, status_code=404)
+    return JSONResponse({"ok": True})
 
 
 @app.post("/api/auth/show-code")
