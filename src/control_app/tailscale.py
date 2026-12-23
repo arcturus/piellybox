@@ -129,6 +129,15 @@ class TailscaleManager:
         ip = ips[0] if ips else None
         return ip if isinstance(ip, str) and "." in ip else None
 
+    def self_dns_name(self, data: dict | None = None) -> str:
+        """This device's MagicDNS name ("piellybox-1.tailnet-name.ts.net" from
+        Self.DNSName "piellybox-1.tailnet-name.ts.net."), lower case, or ""
+        when unknown. Its first label can differ from `hostname`: Tailscale
+        de-duplicates names, and the admin console can rename a device."""
+        if data is None:
+            data = self.status_json()
+        return str((data.get("Self") or {}).get("DNSName") or "").lower().rstrip(".")
+
     def up(self, auth_key: str) -> bool:
         """First-run bring-up with a one-time auth key.
 

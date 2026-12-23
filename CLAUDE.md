@@ -59,7 +59,8 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
   HDMI sound (PipeWire) have run; not the image, the piped install or other
   CEC keys/TVs, and not yet the wave-3 changes (phone pairing with a code,
   per-box hotspot passphrase and auto-start, root-owned code, the
-  `piellybox-kiosk` user); captive
+  `piellybox-kiosk` user), nor the PR #37 auth changes (per-address pairing
+  limit, per-phone list and revoke, `Host` check on pairing and with pairing off); captive
   portals were only tested against the simulated one. Don't claim otherwise; update README "Future work / not
   implemented" when that changes.
 - Keep README, `docs/*.md` and code comments in step with the code in the
@@ -84,8 +85,9 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
 All still open except #2; "merged" means the main work landed and hardware
 checks or follow-ups remain.
 
-- #1 auth for API / remote / pairing — merged (PR #31); left: TLS,
-  per-device revocation, per-address rate limit; not verified on hardware.
+- #1 auth for API / remote / pairing — merged (PRs #31, #37); left: TLS;
+  not verified on hardware (including the per-address limit, per-phone
+  list/revoke and `Host` allowlist).
 - #2 return from Jellyfin to the PiellyBox screens — closed (PR #33); the
   return key has not been checked on hardware.
 - #3 captive portals — merged (PR #5); awaiting real-network verification.

@@ -125,6 +125,17 @@
   #pairpanel .why{color:var(--dim);font-size:2.4vh;margin-top:1.4vh;line-height:1.45;max-width:46vw}
   #pairpanel .code{font-size:9vh;margin-top:2vh}
   #pairpanel .url{font-family:monospace;font-size:2.6vh;margin-top:1.4vh}
+  /* paired phones (epic #1): ↑↓ pick, OK forgets, Back closes */
+  #phonespanel{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;
+    background:rgba(0,0,0,.72)}
+  #phonespanel.show{display:flex}
+  #phonespanel .box{background:var(--panel);border:1px solid var(--acc);border-radius:1.6vh;padding:4vh 4vw;
+    width:min(70vw,120vh);max-height:86vh;overflow:hidden;display:flex;flex-direction:column;gap:1.2vh}
+  #phonespanel .big{font-size:4.4vh;font-weight:800}
+  #phonespanel .why{color:var(--dim);font-size:2.4vh;line-height:1.45}
+  #phonespanel .rows{display:flex;flex-direction:column;gap:1vh;overflow-y:auto;min-height:0}
+  #phonespanel .btn{display:flex;justify-content:space-between;gap:2vw}
+  #phonespanel .btn .when{color:var(--dim);font-size:2.2vh;white-space:nowrap}
   #toast{position:fixed;left:50%;bottom:8vh;transform:translateX(-50%);z-index:80;display:none;
     background:#1a2532;border:1px solid var(--acc);border-radius:1.2vh;padding:1.6vh 3vw;font-size:2.8vh}
   #toast.show{display:block}
@@ -184,7 +195,7 @@
       <div class="btn" data-act="server">Edit server</div>
       <div class="btn" data-act="diag">Diagnostics</div>
       <div class="btn" data-act="pairphone">Pair a phone</div>
-      <div class="btn" data-act="forget">Forget paired phones</div>
+      <div class="btn" data-act="phones">Paired phones</div>
     </div>
     <div class="hint" id="status-hint"></div>
   </section>
@@ -282,6 +293,13 @@
     </div>
   </div>
 </div>
+<div id="phonespanel" role="dialog">
+  <div class="box">
+    <div class="big">Paired phones</div>
+    <div class="why">↑↓ to select · OK forgets the phone (it must pair again with a new code) · Back closes</div>
+    <div class="rows" id="phonerows"></div>
+  </div>
+</div>
 <div id="toast" role="status"></div>
 
 <div id="rptr"></div>
@@ -304,6 +322,15 @@ document.addEventListener('keydown', e=>{
   // someone is at the TV: restarts the server's "no input -> setup hotspot"
   // countdown (a key with an action of its own counts already)
   if(Date.now()-_actT>1000){ _actT=Date.now(); wsSend({type:'activity'}); }
+  // the paired-phones list sits on top: ↑↓ pick, OK acts, Back closes
+  if(phonesOpen()){
+    if(k==='ArrowUp'){ phonesMove(-1); }
+    else if(k==='ArrowDown'){ phonesMove(1); }
+    else if(k==='Enter'||k===' '){ phonesActivate(); }
+    else if(k==='Escape'){ closePhones(); }
+    e.preventDefault();
+    return;
+  }
   // the pairing-code panel sits on top of everything: OK / Back close it
   if(pairPanelOpen()){
     if(k==='Enter'||k===' '||k==='Escape'){ closePairPanel(); e.preventDefault(); }
@@ -381,13 +408,66 @@ async function doAct(a){
   }
   else if(a==='diag'){ alert(diagText()); }
   else if(a==='pairphone'){ openPairPanel(0, true); }   // someone at the TV: clears a lockout
-  else if(a==='forget'){
-    if(!confirm('Forget every paired phone? Each one has to pair again with a new code from this screen.')) return;
-    try{
-      const j=await (await fetch('/api/auth/forget',{method:'POST'})).json();
-      toast('Forgot '+(j.forgotten||0)+' paired phone'+(j.forgotten===1?'':'s')+'.');
-    }catch(e){ toast('Could not forget the paired phones.'); }
-  }
+  else if(a==='phones'){ openPhones(); }
+}
+
+// ---- paired phones (epic #1) ------------------------------------------------
+// The list of paired phones, one row each (forget that phone), then "Forget
+// every phone" and "Close". Phone names come from the phones' User-Agent or
+// what was typed when pairing: always set as text, never as HTML.
+let phoneSel=0;
+function phonesOpen(){ return $('#phonespanel').classList.contains('show'); }
+function phoneBtns(){ return document.querySelectorAll('#phonerows .btn'); }
+// a long list scrolls inside the panel; the selected row is kept in view
+function phonesRender(){
+  phoneBtns().forEach((b,i)=>{
+    b.classList.toggle('sel', i===phoneSel);
+    if(i===phoneSel) b.scrollIntoView({block:'nearest'});
+  });
+}
+function phonesMove(d){ const n=phoneBtns().length; if(n){ phoneSel=(phoneSel+d+n)%n; phonesRender(); } }
+function phonesActivate(){ const b=phoneBtns()[phoneSel]; if(b) b.click(); }
+function closePhones(){ $('#phonespanel').classList.remove('show'); }
+const when=s=>s?s.replace('T',' ').slice(0,16):'—';
+function phoneRow(text, sub, onAct){
+  const b=document.createElement('div'); b.className='btn';
+  const t=document.createElement('span'); t.textContent=text; b.append(t);
+  if(sub){ const w=document.createElement('span'); w.className='when'; w.textContent=sub; b.append(w); }
+  b.onclick=()=>{ phoneSel=[...phoneBtns()].indexOf(b); phonesRender(); onAct(); };
+  return b;
+}
+async function openPhones(){
+  let j;
+  try{ j=await (await fetch('/api/auth/devices',{cache:'no-store'})).json(); }
+  catch(e){ toast('Could not read the paired phones.'); return; }
+  // the pairing date tells apart two records of one phone (paired again
+  // at another address)
+  const rows=(j.devices||[]).map(d=>phoneRow('Forget '+d.name,
+    'paired '+(d.paired||'').slice(0,10)+' · last used '+when(d.last_seen), ()=>forgetPhone(d)));
+  if(rows.length) rows.push(phoneRow('Forget every phone', '', forgetAllPhones));
+  else rows.push(phoneRow('No phone is paired', '', ()=>{}));
+  rows.push(phoneRow('Close', '', closePhones));
+  $('#phonerows').replaceChildren(...rows);
+  phoneSel=Math.min(phoneSel, rows.length-1);
+  phonesRender();
+  $('#phonespanel').classList.add('show');
+}
+async function forgetPhone(d){
+  if(!confirm('Forget “'+d.name+'”? It has to pair again with a new code from this screen.')) return;
+  try{
+    const r=await fetch('/api/auth/devices/forget',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:d.id})});
+    toast(r.ok?'Forgot '+d.name+'.':'Could not forget '+d.name+'.');
+  }catch(e){ toast('Could not forget '+d.name+'.'); }
+  openPhones();
+}
+async function forgetAllPhones(){
+  if(!confirm('Forget every paired phone? Each one has to pair again with a new code from this screen.')) return;
+  try{
+    const j=await (await fetch('/api/auth/forget',{method:'POST'})).json();
+    toast('Forgot '+(j.forgotten||0)+' paired phone'+(j.forgotten===1?'':'s')+'.');
+  }catch(e){ toast('Could not forget the paired phones.'); }
+  openPhones();
 }
 
 // ---- pairing code (epic #1) -------------------------------------------------

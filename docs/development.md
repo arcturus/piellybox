@@ -121,6 +121,7 @@ delete `dev/qemu/trixie-golden.qcow2`, re-run `image`. To reset a *guest* only:
 | `bash dev/dev.sh test` | pytest on host (uses `.venv-dev` when present), then guest — guest run is skipped if the VM is down |
 | `bash dev/dev.sh portal-shots` | recapture the captive-portal screenshots in `docs/screenshots/` from the simulated portal (`dev/portal_shots.py`; needs a Chromium headless shell, or a full Chrome via `CHROME=`; the phone shot is laid out at 390 px through DevTools, as in `return-shots`) |
 | `bash dev/dev.sh return-shots` | recapture `menu.png`, `remote-menu.png` and `auto-return.png` in `docs/screenshots/` (`dev/return_shots.py`: Home through the fake cec-client opens the menu over a Jellyfin stand-in, then the stand-in stops answering `/health` and the box returns by itself; same Chromium needs, a full Chrome via `CHROME=` works too) |
+| `bash dev/dev.sh phones-shots` | recapture `remote.png`, `phones-tv.png` and `phones-remote.png` in `docs/screenshots/` (`dev/phones_shots.py`: three phones pair with the TV's code, two over the API and one in a phone browser that types a name; then the phone's remote page, its *Phones* list and the TV's *Paired phones* list; same Chromium needs) |
 | `bash dev/dev.sh pdf` | regenerate `docs/PiellyBox-README.pdf` from `README.md` (`dev/build_pdf.py`: python-markdown → headless Chromium). Needs `pip install markdown` in `.venv-dev` and a Chromium/Chrome binary (Playwright's headless shell is picked up automatically; override with `CHROME=`). Run it after editing the README — the PDF is never edited by hand |
 | `bash dev/dev.sh tunnel [off]` | Manage host `:18080` → guest `:8080` (phone UI) |
 | `bash dev/dev.sh logs [-n N]` | Tail the control-app log in the guest |
@@ -178,8 +179,8 @@ remote page is treated like any phone, so it opens on *Pair this phone*:
 1. Tap *No code on the TV? Show it*: the TV shows a six-digit code.
 2. Read it in VNC (`localhost:5900`) or from `bash dev/dev.sh shot /tmp/code.png`.
 3. Type it on the remote page. The browser keeps the token as a cookie
-   (`piellybox_token`); *Forget phones* or restarting with a new config dir
-   drops it.
+   (`piellybox_token`); *Phones* → *Forget* (or *Forget every phone*), or
+   restarting with a new config dir, drops it.
 
 Scripts that use `/ws-remote` or the API through the tunnel need that token
 too (`Cookie: piellybox_token=…` or `Authorization: Bearer …`; copy it from
