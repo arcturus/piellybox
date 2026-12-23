@@ -191,6 +191,7 @@ def main() -> None:
             PIELLYBOX_PORT=str(APP_PORT),
             PIELLYBOX_CDP_PORT=str(CDP_PORT),
             PIELLYBOX_NO_AUTOCONNECT="1",
+            PIELLYBOX_FAKE_LAN_IP="192.0.2.10",   # not this machine's LAN address
             PIELLYBOX_FAKE_PORTAL="",
             PIELLYBOX_CEC_CMD=str(ROOT / "dev/cec-emitter.sh"),
             PIELLYBOX_CEC_FIFO=str(fifo),

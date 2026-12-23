@@ -53,3 +53,17 @@ def test_shim_saved_profiles_list_saved_and_in_memory_connects(sim):
     w.connect("Sky_5G", "pw")
     assert w.saved_profiles() == {"BT-8F3A": ["BT-8F3A"], "Sky_5G": ["Sky_5G"]}
     assert w.has_profile("Sky_5G") and w.has_profile("BT-8F3A")
+
+
+def test_fake_lan_ip_only_when_set(A, monkeypatch):  # noqa: F811
+    """PIELLYBOX_FAKE_LAN_IP (dev only) replaces the phone-remote address, so
+    screenshots don't show the capturing machine's LAN address; unset, the
+    app's own _lan_ip is left alone."""
+    import shim
+    monkeypatch.setattr(A, "_lan_ip", lambda: "10.0.0.7")
+    monkeypatch.delenv("PIELLYBOX_FAKE_LAN_IP", raising=False)
+    shim.install_app(A)
+    assert A._remote_url() == f"http://10.0.0.7:{A.PORT}/remote"
+    monkeypatch.setenv("PIELLYBOX_FAKE_LAN_IP", "192.0.2.10")
+    shim.install_app(A)
+    assert A._remote_url() == f"http://192.0.2.10:{A.PORT}/remote"

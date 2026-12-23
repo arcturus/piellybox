@@ -25,7 +25,14 @@ Enable per subsystem with env vars (all default off):
                               until portal_accept() is called (dev/run_dev.py
                               serves the sign-in page at /dev/portal).
 
-Usage:  dev/run_dev.py imports this and calls install() before `app`.
+  PIELLYBOX_FAKE_LAN_IP=<addr> the app reports this as its own address, so
+                              the TV's phone-remote URL reads
+                              http://<addr>:<port>/remote instead of the dev
+                              machine's real LAN address (screenshots use
+                              192.0.2.10). Unset = the real address.
+
+Usage:  dev/run_dev.py imports this and calls install() before `app`, then
+install_app(app) after it.
 """
 from __future__ import annotations
 
@@ -79,6 +86,13 @@ def install() -> None:
         _install_fake_wifi()
     if os.environ.get("PIELLYBOX_FAKE_TAILSCALE") == "1":
         _install_fake_tailscale()
+
+
+def install_app(app_module) -> None:
+    """Patch the imported app module. Call after app import."""
+    fake_ip = os.environ.get("PIELLYBOX_FAKE_LAN_IP", "").strip()
+    if fake_ip:
+        app_module._lan_ip = lambda: fake_ip
 
 
 def _install_fake_wifi() -> None:

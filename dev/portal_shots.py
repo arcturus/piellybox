@@ -231,6 +231,7 @@ def main() -> None:
             PIELLYBOX_PORT=str(APP_PORT),
             PIELLYBOX_CDP_PORT=str(CDP_PORT),
             PIELLYBOX_NO_AUTOCONNECT="1",
+            PIELLYBOX_FAKE_LAN_IP="192.0.2.10",   # not this machine's LAN address
             PIELLYBOX_FAKE_PORTAL=SSID,
             FAKE_WIFI_CONNECT_S="1",
             FAKE_TS_UP_S="3",

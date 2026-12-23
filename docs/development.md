@@ -128,6 +128,15 @@ delete `dev/qemu/trixie-golden.qcow2`, re-run `image`. To reset a *guest* only:
 | `bash dev/dev.sh clean` | Free guest disk (journal, apt/pip caches) — **the 8 GB guest disk fills up** |
 | `bash dev/dev.sh shell` | SSH shell into the guest |
 
+The TV screens show the phone-remote address, which the app takes from the
+machine it runs on. Screenshots must not carry your real LAN address, so the
+dev app (`dev/run_dev.py`, through `shim.install_app`) reports
+`PIELLYBOX_FAKE_LAN_IP` instead when it is set; `portal-shots` and
+`return-shots` set it to `192.0.2.10`. Set it yourself before any other
+capture, e.g. `PIELLYBOX_FAKE_LAN_IP=192.0.2.10 bash dev/dev.sh run`. It is an
+environment variable of the dev runner only: the installed app never loads the
+shim and `config.yaml` has no such key.
+
 ## First boot of a fresh session
 
 ```bash
