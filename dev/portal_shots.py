@@ -16,7 +16,7 @@ headless Chromium standing in for the kiosk, then walks the real flow:
     dev/dev.sh portal-shots            # or: python dev/portal_shots.py [outdir]
 
 Needs the dev venv (fastapi, uvicorn, websockets) and a Chromium headless
-shell (Playwright's is found automatically; or set CHROME=/path).
+shell (Playwright's is found automatically; or set CHROME=/path, a full Chrome works too).
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ import websockets
 ROOT = Path(__file__).resolve().parent.parent
 APP_PORT = int(os.environ.get("SHOTS_APP_PORT", "8095"))
 CDP_PORT = int(os.environ.get("SHOTS_CDP_PORT", "9335"))
+PHONE_CDP_PORT = int(os.environ.get("SHOTS_PHONE_CDP_PORT", "9336"))
 BASE = f"http://127.0.0.1:{APP_PORT}"
 TV_SIZE = (1024, 768)      # same as the other captures in docs/screenshots
 PHONE_SIZE = (390, 780)
@@ -153,6 +154,34 @@ class Kiosk:
         print(f">> {path.relative_to(ROOT) if path.is_relative_to(ROOT) else path}")
 
 
+async def phone_shot(chrome: str, tmp: Path, path: Path) -> None:
+    """The phone remote in a browser of its own, laid out at exactly
+    PHONE_SIZE. A full Chrome's window has a minimum width above 390 px, so
+    --window-size alone would lay the page out wider and crop it; the
+    device-metrics override sets the page size itself."""
+    proc = subprocess.Popen(
+        [chrome, *headless(chrome), "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+         f"--remote-debugging-port={PHONE_CDP_PORT}", f"--user-data-dir={tmp}/phone-profile",
+         f"--window-size={PHONE_SIZE[0]},{PHONE_SIZE[1]}", "about:blank"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        phone = Kiosk(PHONE_CDP_PORT)
+        await phone.connect()
+        await phone.call("Emulation.setDeviceMetricsOverride", width=PHONE_SIZE[0], height=PHONE_SIZE[1],
+                         deviceScaleFactor=1, mobile=True)
+        await phone.call("Page.navigate", url=f"{BASE}/remote")
+        await phone.wait_js("the remote's Back to PiellyBox bar",
+                            "document.querySelector('#conn').classList.contains('ok')"
+                            " && document.querySelector('#statebar').style.display==='flex'"
+                            " && document.querySelector('#pbtn').textContent==='Back to PiellyBox'")
+        await asyncio.sleep(1.0)  # fonts
+        await phone.shot(path)
+        await phone.ws.close()
+    finally:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=5)
+
+
 async def remote_send(ws, msg: dict) -> dict:
     """One phone-remote message and its {ok, via} reply."""
     await ws.send(json.dumps(msg))
@@ -199,15 +228,7 @@ async def run(out: Path, chrome: str, tmp: Path) -> None:
         await kiosk.shot(out / "portal-page.png")
 
         # what the phone shows while the TV is on the sign-in page
-        phone_png = out / "portal-remote.png"
-        subprocess.run(
-            [chrome, *headless(chrome), "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
-             f"--user-data-dir={tmp}/phone-profile",
-             f"--window-size={PHONE_SIZE[0]},{PHONE_SIZE[1]}", "--virtual-time-budget=8000",
-             f"--screenshot={phone_png}", f"{BASE}/remote"],
-            check=True, capture_output=True, timeout=60,
-        )
-        print(f">> {phone_png.relative_to(ROOT) if phone_png.is_relative_to(ROOT) else phone_png}")
+        await phone_shot(chrome, tmp, out / "portal-remote.png")
 
         # 3. submit: the network opens up, the box brings its own UI back
         await remote_send(phone, {"type": "click", "x": x, "y": y})
