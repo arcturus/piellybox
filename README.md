@@ -36,7 +36,7 @@ What has been tried, and on what:
 | Raspberry Pi 4 + Raspberry Pi OS Lite 64-bit (trixie) | tested: `install.sh` from a checkout, kiosk, Tailscale → Jellyfin, phone remote, hotspot pairing, HDMI sound |
 | Other Raspberry Pi models (Pi 5, Pi 3, Zero 2 W, …) | unknown — never run |
 | Raspberry Pi OS bookworm, 32-bit, or with a desktop | unknown — never run |
-| TVs over HDMI-CEC | arrow keys checked on one TV ([`hw/cec.md`](hw/cec.md)); other keys and TVs unknown |
+| TVs over HDMI-CEC | arrows and OK work on a Sony and a Panasonic, Back on the Panasonic; the Panasonic keeps Home for itself ([`hw/cec.md`](hw/cec.md)); media keys and other TVs unknown |
 | Flashable image (`build_image.sh`) and the piped install | not yet run on real hardware |
 | Develop workflow | tests: Python 3.11+ (CI runs them on Linux); `dev/dev.sh run` needs no Pi; the QEMU dev VM needs Linux + KVM |
 
@@ -345,15 +345,16 @@ Current behaviour, and what would change it:
   can watch the WiFi traffic (an open hotel network) could copy it. A paired
   phone can do everything the TV can. Pairing is not yet tried on a real
   phone or Pi. *Future:* TLS.
-- **Back from Jellyfin: built, not yet tried on a TV.** Home (CEC *Root
+- **Back from Jellyfin: the default key does not work on every TV.** Home (CEC *Root
   Menu*) on the TV remote, or a button on the phone remote, brings up the
   PiellyBox menu over Jellyfin and goes back again; Back stays Jellyfin's.
   When the connection drops for 15 s while Jellyfin is on screen, the TV
   shows the PiellyBox screen that explains it
   ([`docs/usage.md`](docs/usage.md#getting-back-to-the-piellybox-menu-from-jellyfin)).
-  Not yet run on a Pi or a real TV: whether the one TV tried so far (a Sony
-  BRAVIA) passes Root Menu on over HDMI-CEC is unknown; for TVs that do not,
-  `kiosk.return_key` can be a held Back or a colour key, also unverified.
+  A Panasonic TV opened its own home screen on Home, so there the menu needs
+  `kiosk.return_key` set to a held Back or a colour key, or the phone remote;
+  none of these has been tried on a real TV. Whether a Sony BRAVIA passes Home
+  on is unknown, and the switch itself has not been seen on a Pi.
   Playback is not paused first (leaving Jellyfin stops it). *Future:*
   verification on real TVs.
 - **Captive-portal WiFi: handled for plain web sign-in pages, not yet
@@ -369,24 +370,25 @@ Current behaviour, and what would change it:
   cloning. The sign-in page is shown through Chromium's DevTools connection;
   without it the page cannot be opened. *Future:* verification on real
   networks.
-- **Per-box hotspot passphrase, automatic hotspot: not yet verified on real
+- **Per-box hotspot passphrase, automatic hotspot: partly verified on real
   hardware.** Each box makes its own random hotspot passphrase at install
   (a box upgraded from the old shared default gets a new one); the TV shows it
   with a WiFi-join QR code, and only the TV's own page can read it from the
   API. With no network and no input for 60 s the hotspot starts by itself, and
   an unused one stops after 10 minutes (after 2 when it started by itself on a
   box that knows a network, e.g. after a power cut, so the box gets back on
-  the router soon). These, the pairing retry and the
-  *wrong password* / *network not found* messages have run in tests and the
-  dev environment only — not yet on a Pi, with an iOS phone, or a phone
-  camera scanning the join code.
+  the router soon). On a real Pi, an Android phone joined the hotspot by
+  scanning the code and set up the WiFi. The automatic start and stop, the
+  pairing retry and the *wrong password* / *network not found* messages have
+  run in tests and the dev environment only, and no iOS phone has been tried.
 - **Partly verified on real hardware.** On a Pi 4 with Raspberry Pi OS Lite
   (64-bit, trixie): `install.sh` from a checkout, the bare-X kiosk, WiFi →
-  Tailscale → Jellyfin end to end, the phone remote, the TV remote's arrows
-  over HDMI-CEC on one TV ([`hw/cec.md`](hw/cec.md)), the setup hotspot with
-  phone pairing (one Android phone), and sound over HDMI with PipeWire (set up
+  Tailscale → Jellyfin end to end, the phone remote, the TV remote
+  over HDMI-CEC on two TVs (arrows and OK on both, Back on one;
+  [`hw/cec.md`](hw/cec.md)), the setup hotspot with phone pairing (Android
+  only), and sound over HDMI with PipeWire (set up
   by hand on that box; a fresh install of it is not yet checked). Not yet run
-  on a real Pi: the other CEC keys and other TVs, the flashable image and its
+  on a real Pi: the media keys, other TVs, the flashable image and its
   first boot, the piped install, and real captive portals. The dev VM does not
   exercise `install.sh` or the production units.
 

@@ -60,7 +60,8 @@ linked issues.
   TV, or from the config file — can join the hotspot while it is up and
   reach the pairing page (with pairing off, the whole API); the WiFi
   password typed on the pairing page travels over plain HTTP inside that
-  WPA2 network. Not yet verified on a real Pi. The hotspot
+  WPA2 network. On a real Pi, an Android phone has joined by the QR code; two
+  boxes having different passphrases is not checked there. The hotspot
   now also starts by itself when the box has no network and nobody has
   pressed anything for a minute, so it is up more often than before. An empty
   passphrase makes the hotspot open. New one:

@@ -95,7 +95,7 @@ network*, *Edit server*, *Diagnostics*, …) and back. It is set in
 
 | `return_key` | Key | Notes |
 |---|---|---|
-| `home` (default) | Root Menu (`09`), the remote's Home key on TVs that pass it on | many TVs keep Home for their own menu |
+| `home` (default) | Root Menu (`09`), the remote's Home key on TVs that pass it on | many TVs keep Home for their own menu; the Panasonic below does |
 | `back_long` | Back / Exit (`0D`, Samsung `91`) held for 1 s | a short Back still goes to Jellyfin, sent when the key is let go instead of when it is pressed. Needs the TV to send the *released* frame (`>> 04:45`), as the Sony below does; a TV that repeats the pressed frame while the key is held gets the menu after 1 s without letting go |
 | `red` `green` `yellow` `blue` | the colour keys (`72` `73` `74` `71`) | for TVs that keep Home and Back to themselves; these keys are not typed into Jellyfin |
 
@@ -109,16 +109,19 @@ sends, watch the traffic as above and press Home, Back (short and held) and
 a colour key: a key that prints no `>> 04:44:…` line never reaches the box.
 The phone remote's *PiellyBox menu* button works whatever the TV sends.
 
-**Not verified on hardware:** none of the three has been tried on a real TV
-yet. The Sony below sent arrows and Select; whether it passes on Root Menu,
-Back (and its release) or the colour keys has not been captured. Please
-record what your TV does in the table below.
+**On real TVs so far:** `home` does not work on the Panasonic below, which
+opens its own home screen instead. A short Back reaches the box there, so
+`back_long` is the one to try first, but it has not been tried: it needs the
+released frame, which was not captured. The Sony sent arrows and Select;
+whether it passes on Root Menu, Back (and its release) or the colour keys has
+not been captured. Please record what your TV does in the table below.
 
 ## Tested TVs
 
 | TV | Arrows + Select frames | Back | Home | Media keys | Notes |
 |---|---|---|---|---|---|
 | Sony BRAVIA (software v8.587-1000-1.200-1; model number not recorded) | received (`01`–`04`, `00`); arrows and OK work in Jellyfin (TV display mode), also after a reboot | not seen in the first capture | not tested (so the return key is not verified on it) | not tested | keys reach the box only while it is the active source — the app's `as` at start covers that (the TV switches to the box when it boots). Released frames (`04:45`) arrive |
+| Panasonic (model not recorded) | not captured; arrows and OK work | works | kept by the TV: opens the Panasonic home screen, so `return_key: home` does nothing here | not tested | reported from use, no CEC traffic captured; `back_long` and the colour keys not tried |
 
 Please add a row for your TV (model, which keys arrive, anything odd).
 

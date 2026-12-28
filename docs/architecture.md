@@ -282,9 +282,10 @@ pages there is no `xdotool` fallback: without the DevTools connection the
 menu cannot be brought over Jellyfin. When Chrome does not answer at all the
 flag is still set, so a PiellyBox page that is on screen shows the menu. Playback is not
 paused before leaving Jellyfin: navigating away stops it, and where it resumes
-depends on what Jellyfin had saved. None of this has run on a Pi or a real TV
-yet: which of Root Menu, a held Back or a colour key a given TV passes on over
-HDMI-CEC is not verified (see [`hw/cec.md`](../hw/cec.md)).
+depends on what Jellyfin had saved. The switch has not been seen on a Pi or a
+real TV yet. A Panasonic keeps Root Menu for its own home screen, so the
+default return key does nothing there; a held Back and the colour keys have
+not been tried on any TV (see [`hw/cec.md`](../hw/cec.md)).
 
 ## Captive portals
 
