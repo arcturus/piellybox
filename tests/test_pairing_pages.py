@@ -302,6 +302,10 @@ def test_remote_forgets_every_paired_phone_itself_included(A, chrome, server):
             # the generic text; the forget reply then replaces it
             await until(c, "pairbox.classList.contains('open')"
                            " && pairwhy.textContent.includes('forgot every paired phone')")
+            # ... and a close event (or a poll's 401) that comes in after the
+            # reply does not put the generic text back
+            await c.js("ws.onclose({code:4401}); true")
+            assert "forgot every paired phone" in await c.js("pairwhy.textContent")
     asyncio.run(run())
     assert A.auth_store.count() == 0 and not A.auth_store.valid(other)
 

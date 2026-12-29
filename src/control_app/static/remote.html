@@ -168,7 +168,7 @@ function connect(){
   ws.onopen=()=>{ pongAt=Date.now(); conn.textContent='● live'; conn.className='ok'; };
   ws.onclose=(e)=>{
     if(e.code===4401){   // the box does not know this phone (or forgot it)
-      showPair('This phone is not paired with the box (or the box forgot it). Type the code shown on the TV.');
+      showNotPaired();
       return;
     }
     conn.textContent='reconnecting…'; conn.className='bad'; setTimeout(connect,1500);
@@ -195,6 +195,11 @@ function showPair(why){
   if(why) pairwhy.textContent=why;
   conn.textContent='not paired'; conn.className='bad';
   pairbox.classList.add('open');
+}
+// refused by the box (socket closed, HTTP 401), any number of times and in any
+// order: keeps the text of a form that is already up, which says more
+function showNotPaired(){
+  showPair(pairOpen()?'':'This phone is not paired with the box (or the box forgot it). Type the code shown on the TV.');
 }
 function hidePair(){ pairbox.classList.remove('open'); pairSay(''); }
 function codeFromHash(){
@@ -238,7 +243,7 @@ async function loadPhones(){
   let j;
   try{
     const r=await fetch(API+'/api/auth/devices',{cache:'no-store'});
-    if(r.status===401){ phonesbox.classList.remove('open'); showPair('This phone is not paired with the box (or the box forgot it). Type the code shown on the TV.'); return; }
+    if(r.status===401){ phonesbox.classList.remove('open'); showNotPaired(); return; }
     j=await r.json();
   }catch(e){ phonesSay('Could not reach the box.','bad'); return; }
   phonesSay(j.devices.length?'':'No phone is paired.');
@@ -590,7 +595,7 @@ async function pollState(){
   if(pairOpen()) return;
   try{
     const r=await fetch((BASE||'').replace(/\/$/,'')+'/api/state',{cache:'no-store'});
-    if(r.status===401){ showPair('This phone is not paired with the box (or the box forgot it). Type the code shown on the TV.'); return; }
+    if(r.status===401){ showNotPaired(); return; }
     if(!r.ok) return;
     renderBar(await r.json());
   }catch(e){ /* box unreachable; conn badge already shows it */ }
