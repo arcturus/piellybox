@@ -41,7 +41,7 @@ jobs:
         run: |
           shellcheck --severity=warning \
             scripts/*.sh scripts/lib/*.sh scripts/piellybox-config \
-            dev/*.sh dev/qemu/*.sh
+            dev/*.sh dev/qemu/*.sh hw/*.sh
 
   pi-wheels:
     # The Pi installs requirements.txt with pip on Raspberry Pi OS trixie

@@ -942,7 +942,7 @@ mode, so Chromium's own default is what holds): Chromium listens on
 (`lsof` shows `127.0.0.1:9222 (LISTEN)`); not yet on the Pi. To check a box:
 `sudo ss -ltnp | grep 9222` must show only `127.0.0.1:9222` (or `[::1]`),
 and from another machine `curl -m 3 http://<box>:9222/json/version` must
-fail. Any local program can still use it, and through it everything the
+fail (`sudo ./hw/check.sh` does the first of these). Any local program can still use it, and through it everything the
 kiosk can do.
 
 ## Configuration: single source of truth

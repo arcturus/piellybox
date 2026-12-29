@@ -295,6 +295,7 @@ scripts/           install.sh (the one installer: from a checkout or piped),
                    piellybox-config (host CLI), watchdog.sh
 hw/                hardware notes: cec.md (HDMI-CEC enablement and what has
                    been checked on a real TV)
+                   check.sh - read-only security check, run on the Pi
 docs/              usage.md — end-user guide (setup, TV remote, phone mouse,
                    troubleshooting) · architecture.md — state machine + input
                    backends · development.md — dev VM workflow

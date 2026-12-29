@@ -38,7 +38,8 @@ bash dev/dev.sh pdf      # regenerate docs/PiellyBox-README.pdf after editing RE
   run by the flashable image's first boot via `build_image.sh` + `lib/`).
 - `scripts/piellybox-config` — host CLI for the config file.
 - `services/` — systemd units; `dev/` — dev shim, QEMU VM harness, fake CEC,
-  fake portal, screenshot/PDF tooling; `hw/` — hardware notes.
+  fake portal, screenshot/PDF tooling; `hw/` — hardware notes and `check.sh`, the
+  read-only security check to run on a real box (`tests/test_hw_check.py`).
 
 ## Rules of the house
 
