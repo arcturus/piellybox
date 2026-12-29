@@ -312,6 +312,39 @@ def test_long_back_return_key(K, injected):
     assert K._menu_open is True and K.pointer.cdp.urls == [K.HOME_URL]
 
 
+def phone_key(A, name, settle=lambda: True):
+    """Tap a D-pad key on the phone remote (what /ws-remote does with it)."""
+    async def run():
+        A._loop = asyncio.get_running_loop()
+        msg = {"type": "key", "key": name, "pressed": True}
+        await A._remote_event(msg, json.dumps(msg))
+        for _ in range(200):
+            await asyncio.sleep(0.005)
+            if settle():
+                break
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("rk", ["home", "back_long", "red"])
+def test_phone_home_switches_whatever_the_tv_return_key(K, injected, rk):
+    # return_key is about what the TV passes on; the phone always has a Home
+    K.cfg.kiosk_return_key = rk
+    ready(K)
+    phone_key(K, "home", lambda: K._menu_open)
+    assert K._menu_open is True and K.pointer.cdp.urls == [K.HOME_URL]
+    K.pointer.cdp.url = UI
+    phone_key(K, "home", lambda: not K._menu_open)
+    assert K._menu_open is False and injected == []
+
+
+def test_phone_home_with_nothing_to_switch_is_a_home(K, injected):
+    K.cfg.kiosk_return_key = "back_long"
+    K.sm.cur = S.MachineState(state=S.State.ERROR, ssid="Home")
+    K.pointer.cdp.url = UI
+    phone_key(K, "home")
+    assert injected == [KeyEvent("home")]
+
+
 def test_long_back_with_nothing_to_switch_is_a_back(K, injected):
     K.cfg.kiosk_return_key = "back_long"
     K.sm.cur = S.MachineState(state=S.State.ERROR, ssid="Home")

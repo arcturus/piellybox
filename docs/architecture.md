@@ -256,8 +256,9 @@ the menu is up is kiosk state kept in `app.py`, not a machine state.
 - **Phone.** `/ws-remote` `{type:"kiosk", action:"menu"|"jellyfin"}`; the
   `/remote` page shows one button for it under its header (*⌂ PiellyBox menu
   on the TV* / *▶ Back to Jellyfin on the TV*, from the polled state). The
-  D-pad's Home sends the `home` key, so with the default return key it does
-  the same as the TV remote.
+  D-pad's Home sends the `home` key and always acts as the return key,
+  whatever `kiosk.return_key` says: that setting is about which keys the TV
+  passes on.
 - **Auto-return.** The keeper task that watches the portal state also notes
   when the state leaves `ready`. Once it has been out of `ready` (anything
   but `portal`, which returns at once) for `kiosk.auto_return` seconds

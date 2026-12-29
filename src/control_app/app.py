@@ -679,7 +679,7 @@ async def _hotspot_keeper() -> None:
             log.exception("hotspot keeper failed")
 
 
-def _key_sink(ev: input_bridge.KeyEvent) -> None:
+def _key_sink(ev: input_bridge.KeyEvent, return_key: str | None = None) -> None:
     """Remote keys (CEC / phone) on their way to the browser.
 
     Runs on a thread (the CEC pump, or asyncio.to_thread for the phone): it
@@ -688,9 +688,12 @@ def _key_sink(ev: input_bridge.KeyEvent) -> None:
     form can be used. Otherwise the return key (kiosk.return_key) switches
     between Jellyfin and the PiellyBox menu (return_action); everything else,
     Back included, goes to the page.
+
+    return_key: overrides kiosk.return_key, which names a key the TV passes
+    on; the phone's own Home button always works, so it passes "home".
     """
     _note_input()
-    rk = cfg.kiosk_return_key
+    rk = return_key or cfg.kiosk_return_key
     if ev.key in ("home", rk):
         if not ev.pressed:
             if _portal_open:
@@ -1854,6 +1857,6 @@ async def _remote_event(msg: dict, raw: str) -> bool:
             return await pointer.akey(key, text=text, pressed=True)
         ev = input_bridge.parse_remote_message(raw)
         if ev is not None:
-            await asyncio.to_thread(_key_sink, ev)
+            await asyncio.to_thread(_key_sink, ev, "home")
         return True
     return False
