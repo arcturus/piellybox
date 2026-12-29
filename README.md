@@ -352,9 +352,9 @@ Current behaviour, and what would change it:
   shows the PiellyBox screen that explains it
   ([`docs/usage.md`](docs/usage.md#getting-back-to-the-piellybox-menu-from-jellyfin)).
   A Panasonic TV opened its own home screen on Home, so there the menu needs
-  `kiosk.return_key` set to a held Back or a colour key, or the phone remote;
-  none of these has been tried on a real TV. Whether a Sony BRAVIA passes Home
-  on is unknown, and the switch itself has not been seen on a Pi.
+  `kiosk.return_key: red` (that TV does pass the red key on) or the phone
+  remote. Whether a Sony BRAVIA passes Home on is unknown, and the switch
+  itself has not been seen on a Pi.
   Playback is not paused first (leaving Jellyfin stops it). *Future:*
   verification on real TVs.
 - **Captive-portal WiFi: handled for plain web sign-in pages, not yet
@@ -370,17 +370,18 @@ Current behaviour, and what would change it:
   cloning. The sign-in page is shown through Chromium's DevTools connection;
   without it the page cannot be opened. *Future:* verification on real
   networks.
-- **Per-box hotspot passphrase, automatic hotspot: partly verified on real
+- **Per-box hotspot passphrase, automatic hotspot: not yet verified on real
   hardware.** Each box makes its own random hotspot passphrase at install
   (a box upgraded from the old shared default gets a new one); the TV shows it
   with a WiFi-join QR code, and only the TV's own page can read it from the
   API. With no network and no input for 60 s the hotspot starts by itself, and
   an unused one stops after 10 minutes (after 2 when it started by itself on a
   box that knows a network, e.g. after a power cut, so the box gets back on
-  the router soon). On a real Pi, an Android phone joined the hotspot by
-  scanning the code and set up the WiFi. The automatic start and stop, the
-  pairing retry and the *wrong password* / *network not found* messages have
-  run in tests and the dev environment only, and no iOS phone has been tried.
+  the router soon). These, the pairing retry and the
+  *wrong password* / *network not found* messages have run in tests and the
+  dev environment only — not yet on a Pi, with an iOS phone, or a phone
+  camera scanning the join code. (An Android phone has set up the WiFi over
+  the hotspot on a Pi twice, with versions older than these changes.)
 - **Partly verified on real hardware.** On a Pi 4 with Raspberry Pi OS Lite
   (64-bit, trixie): `install.sh` from a checkout, the bare-X kiosk, WiFi →
   Tailscale → Jellyfin end to end, the phone remote, the TV remote

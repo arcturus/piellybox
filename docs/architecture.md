@@ -285,8 +285,8 @@ flag is still set, so a PiellyBox page that is on screen shows the menu. Playbac
 paused before leaving Jellyfin: navigating away stops it, and where it resumes
 depends on what Jellyfin had saved. The switch has not been seen on a Pi or a
 real TV yet. A Panasonic keeps Root Menu for its own home screen, so the
-default return key does nothing there; a held Back and the colour keys have
-not been tried on any TV (see [`hw/cec.md`](../hw/cec.md)).
+default return key does nothing there; it passes the red key on, and breaks a
+held Back in two (see [`hw/cec.md`](../hw/cec.md)).
 
 ## Captive portals
 

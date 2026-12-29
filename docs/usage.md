@@ -270,10 +270,11 @@ the control app makes one when it starts. To see it: the TV's setup screen, or
 from the control app (`GET /api/config` leaves it out for every other caller:
 phones, the LAN, the tailnet, and other sites' pages in the kiosk).
 
-On a real Pi, an Android phone has joined the hotspot by the WiFi QR code and
-set up the network. *Not yet verified on real hardware:* the automatic
-hotspot start, the retry after pairing and the wrong-password message (they
-have run in tests and the dev environment only), and any iOS phone.
+*Not yet verified on real hardware:* the automatic hotspot start, the retry
+after pairing and the wrong-password message, joining by the WiFi QR code,
+and the new setup screen (they have run in tests and the dev environment
+only; hotspot pairing itself worked on a Pi with an Android phone, in two
+homes, with older versions).
 
 Every boot after that is one-touch: power on, wait for Jellyfin.
 
@@ -418,8 +419,10 @@ With `back_long`, a short Back still reaches Jellyfin (it is sent when you let
 go of the key); holding it for about a second opens the menu, and from the
 menu goes back. [`hw/cec.md`](../hw/cec.md) shows how to see which keys your
 TV sends. The phone button works whatever the key. **Not verified on a real
-TV yet:** a held Back and the colour keys have not been tried on any TV, and
-whether a Sony BRAVIA passes Home on is unknown.
+TV yet:** no return key has been tried on a TV with this version. A Panasonic
+passes on the red key, so use `red` there; it breaks a held Back in two, so
+`back_long` can send Jellyfin a Back before the menu opens. Whether a Sony
+BRAVIA passes Home on is unknown.
 
 **When the connection drops while Jellyfin is on screen** (WiFi lost,
 Tailscale down, the home server off): after `kiosk.auto_return` seconds
