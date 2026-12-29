@@ -365,7 +365,7 @@ pin the same versions, and `tests/test_build_image.py` runs the image
 builder's regulatory-domain step on a fake boot partition.
 
 CI (`.github/workflows/ci.yml`) runs the tests on Python 3.13, `shellcheck`
-on `scripts/` and `dev/` (including `dev/qemu/`; SC2336 is still excluded
+on `scripts/`, `hw/` and `dev/` (including `dev/qemu/`; SC2336 is still excluded
 because of `cp -r` in `scripts/install.sh`), and checks that every pinned
 runtime dependency has an aarch64 CPython 3.13 wheel on PyPI, so a pin bump
 cannot break `pip install` on the Pi.

@@ -758,6 +758,22 @@ app restarts and runs `tailscale up` with it. Re-login with a new key after an
 expiry has not been tried on the box yet; if the box stays on the error, run
 `sudo tailscale up --auth-key=tskey-auth-… --force-reauth` over SSH.
 
+### Checking a box's security
+
+From the checkout the box was installed from:
+
+```bash
+sudo ./hw/check.sh
+```
+
+It changes nothing and prints one PASS / FAIL / WARN / SKIP line per check:
+the installed code is this checkout's, owners and modes, what `sudo` would let
+the service users do, no WiFi password or Tailscale key in the logs, Chromium's
+debugging port closed to other machines, and requests refused without pairing.
+The output holds no passwords, network names or addresses. The log check needs
+a network set up from the TV or a phone since the last boot; run it after that
+and before rebooting. Not yet run on a real Pi.
+
 ## 5. What the Pi only gives you
 
 The screens, the pairing page and the phone remote also run in the QEMU dev
