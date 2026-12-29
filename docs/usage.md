@@ -357,8 +357,8 @@ mode* to **TV**, or the arrows only scroll the page.
 
 | Key | Action |
 |---|---|
-| ↑ / ↓ | Navigate lists (WiFi picker, status actions) |
-| ← / → | Move between the actions on the "This WiFi needs sign-in" screen |
+| ↑ / ↓ | Navigate lists (WiFi picker); change row when the buttons take two |
+| ← / → | Move between the buttons (PiellyBox menu, status and "This WiFi needs sign-in" screens) |
 | OK / Select | Choose / confirm; retry on the error screen |
 | Back / Exit | Leave the re-pick picker; cancel phone pairing; on the PiellyBox menu: back to Jellyfin. In Jellyfin: Jellyfin's own Back |
 | (nothing, 60 s) | On the picker while offline: the phone setup hotspot starts by itself |

@@ -389,3 +389,74 @@ def test_tv_phone_list_scrolls_to_the_selected_row(A, chrome, server):
             assert await c.js(inside % last) is True
             assert "paired " in await c.js("document.querySelector('#phonerows .when').textContent")
     asyncio.run(run())
+
+
+# the status screen's / menu's buttons: which one is selected, and the row
+# (by its top edge) of each
+SEL = "[...actBtns('status')].findIndex(b=>b.classList.contains('sel'))"
+TOPS = "[...actBtns('status')].map(b=>Math.round(b.getBoundingClientRect().top))"
+KEY = "document.dispatchEvent(new KeyboardEvent('keydown',{key:'%s'})); true"
+
+
+@pytest.mark.parametrize("menu", [True, False], ids=["menu", "status"])
+def test_tv_action_buttons_follow_left_and_right(A, chrome, server, monkeypatch, menu):
+    # seen on a real TV: the buttons sit side by side, but only up/down moved
+    monkeypatch.setattr(A, "_menu_open", menu)
+    A.sm.cur = S.MachineState(state=S.State.READY if menu else S.State.TS_CONNECTING,
+                              ssid="Hotel")
+
+    async def run():
+        async with Cdp(chrome) as c:
+            await c.call("Emulation.setDeviceMetricsOverride", width=1024, height=768,
+                         deviceScaleFactor=1, mobile=False)
+            await open_page(c, f"http://127.0.0.1:{server}/")
+            await until(c, "document.getElementById('status').classList.contains('active')")
+            await until(c, SEL + "===0")
+            n = await c.js("actBtns('status').length")
+            seen = []
+            for _ in range(n):
+                await c.js(KEY % "ArrowRight")
+                seen.append(await c.js(SEL))
+            assert seen == [*range(1, n), 0]        # every button, then round
+            await c.js(KEY % "ArrowLeft")
+            assert await c.js(SEL) == n - 1
+    asyncio.run(run())
+
+
+def test_tv_action_buttons_up_and_down_change_row(A, chrome, server, monkeypatch):
+    monkeypatch.setattr(A, "_menu_open", True)
+    A.sm.cur = S.MachineState(state=S.State.READY, ssid="Hotel")
+
+    async def run():
+        async with Cdp(chrome) as c:
+            await c.call("Emulation.setDeviceMetricsOverride", width=1024, height=768,
+                         deviceScaleFactor=1, mobile=False)
+            await open_page(c, f"http://127.0.0.1:{server}/")
+            await until(c, "document.getElementById('status').classList.contains('active')")
+            await until(c, SEL + "===0")
+            tops = await c.js(TOPS)
+            second = next(i for i, t in enumerate(tops) if t > tops[0])   # wrapped
+            await c.js(KEY % "ArrowDown")
+            assert await c.js(SEL) == second        # the button just below
+            await c.js(KEY % "ArrowUp")
+            assert await c.js(SEL) == 0
+    asyncio.run(run())
+
+
+def test_tv_action_buttons_in_one_row_still_follow_up_and_down(A, chrome, server, monkeypatch):
+    monkeypatch.setattr(A, "_menu_open", True)
+    A.sm.cur = S.MachineState(state=S.State.READY, ssid="Hotel")
+
+    async def run():
+        async with Cdp(chrome) as c:
+            await c.call("Emulation.setDeviceMetricsOverride", width=3000, height=768,
+                         deviceScaleFactor=1, mobile=False)
+            await open_page(c, f"http://127.0.0.1:{server}/")
+            await until(c, "document.getElementById('status').classList.contains('active')")
+            await until(c, SEL + "===0")
+            assert len(set(await c.js(TOPS))) == 1
+            await c.js(KEY % "ArrowDown")
+            assert await c.js(SEL) == 1
+            await c.js(KEY % "ArrowUp")
+            assert await c.js(SEL) == 0
+    asyncio.run(run())
