@@ -337,11 +337,11 @@ document.addEventListener('keydown', e=>{
     return;
   }
   if(state && state.state==='wifi_scan'){ sel=(sel+1)%Math.max(nets.length,1); renderNets(); }
-  if(k==='ArrowUp'){ move(-1); }
-  else if(k==='ArrowDown'){ move(1); }
-  // the portal screen's action row also follows left/right
-  else if(k==='ArrowLeft'){ if(onPortal()) move(-1); }
-  else if(k==='ArrowRight'){ if(onPortal()) move(1); }
+  if(k==='ArrowUp'){ moveRow(-1); }
+  else if(k==='ArrowDown'){ moveRow(1); }
+  // action buttons sit side by side: left/right go through them
+  else if(k==='ArrowLeft'){ if(actScreen()) move(-1); }
+  else if(k==='ArrowRight'){ if(actScreen()) move(1); }
   else if(k==='Enter'||k===' '){ activate(); e.preventDefault(); }
   // Back on the menu returns to Jellyfin; elsewhere it leaves a held picker
   else if(k==='Escape'){ if(onMenu()) doAct('jellyfin'); else goHome(); }
@@ -365,6 +365,21 @@ function move(d){
     const n=actBtns(scr).length;
     actSel[scr]=(actSel[scr]+d+n)%n; renderActs(scr);
   }
+}
+// up/down: action buttons that wrapped onto several rows change row, to the
+// nearest button there; everything else (lists, a single row) steps by one
+function moveRow(d){
+  const scr=actScreen(), btns=scr?[...actBtns(scr)]:[];
+  const pos=btns.map(b=>{ const r=b.getBoundingClientRect(); return {top:Math.round(r.top), mid:r.left+r.width/2}; });
+  const rows=[...new Set(pos.map(p=>p.top))];
+  if(rows.length<2){ move(d); return; }
+  const cur=pos[actSel[scr]], top=rows[rows.indexOf(cur.top)+d];
+  if(top===undefined) return;             // already on the first / last row
+  let best=-1;
+  pos.forEach((p,i)=>{
+    if(p.top===top && (best<0 || Math.abs(p.mid-cur.mid)<Math.abs(pos[best].mid-cur.mid))) best=i;
+  });
+  actSel[scr]=best; renderActs(scr);
 }
 function activate(){
   if(!state) return;
@@ -685,7 +700,7 @@ function renderMenu(){
   const menu=onMenu();
   $('#btn-jf').classList.toggle('hide', !menu);
   $('#status-hint').textContent=menu?
-    'Back, or '+returnKeyText()+' on the TV remote, returns to Jellyfin \u00b7 \u2191\u2193 to select \u00b7 OK to choose':'';
+    'Back, or '+returnKeyText()+' on the TV remote, returns to Jellyfin \u00b7 arrows to select \u00b7 OK to choose':'';
 }
 
 let _lastKey='';
