@@ -283,9 +283,11 @@ pages there is no `xdotool` fallback: without the DevTools connection the
 menu cannot be brought over Jellyfin. When Chrome does not answer at all the
 flag is still set, so a PiellyBox page that is on screen shows the menu. Playback is not
 paused before leaving Jellyfin: navigating away stops it, and where it resumes
-depends on what Jellyfin had saved. None of this has run on a Pi or a real TV
-yet: which of Root Menu, a held Back or a colour key a given TV passes on over
-HDMI-CEC is not verified (see [`hw/cec.md`](../hw/cec.md)).
+depends on what Jellyfin had saved. On a real Pi the
+switch has worked both ways with `red` on a Panasonic TV and with the phone's
+Home; auto-return has not been seen there. That TV keeps Root Menu for its
+own home screen, so the default return key does nothing, and it breaks a held
+Back in two (see [`hw/cec.md`](../hw/cec.md)).
 
 ## Captive portals
 
@@ -676,8 +678,9 @@ page needs no token. On by default (`require_pairing: true`); the owner's
 decisions: it can be switched off in `config.yaml`, and the tailnet gets no
 special trust (a tailnet address is treated like a LAN one). The code is in
 `src/control_app/auth.py` (the code and the token file, no FastAPI) and the
-`_deny` / `_ws_admit` rules in `app.py`. Not yet verified on a real Pi, TV or
-phone: so far only in tests, in desktop and headless Chrome.
+`_deny` / `_ws_admit` rules in `app.py`. Pairing one phone with the code has
+worked on a real Pi; the rest has run only in tests and in desktop and
+headless Chrome.
 
 **Who is calling.**
 

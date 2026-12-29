@@ -55,11 +55,12 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
   the sudoers file `install.sh` writes — keep that list minimal.
 - **Docs state current behaviour plainly**, including what is not done or not
   verified. On a real Pi 4: `install.sh` from a checkout, the kiosk, Tailscale
-  → Jellyfin, the phone remote, CEC arrows on one TV, hotspot pairing and
-  HDMI sound (PipeWire) have run; not the image, the piped install or other
-  CEC keys/TVs, and not yet the wave-3 changes (phone pairing with a code,
-  per-box hotspot passphrase and auto-start, root-owned code, the
-  `piellybox-kiosk` user), nor the PR #37 auth changes (per-address pairing
+  → Jellyfin, the phone remote, CEC arrows and OK on two TVs (Back on
+  one), hotspot pairing (Android, before PR #27), HDMI sound
+  (PipeWire), the upgrade to root-owned code and the `piellybox-kiosk` user,
+  phone pairing with a code and the return key (`red`, phone Home) have run;
+  not the image, the piped install, CEC media keys or other TVs, and not yet
+  the hotspot changes of PR #27 (per-box passphrase, join QR, auto-start), nor the PR #37 auth changes (per-address pairing
   limit, per-phone list and revoke, `Host` check on pairing and with pairing off); captive
   portals were only tested against the simulated one. Don't claim otherwise; update README "Future work / not
   implemented" when that changes.
@@ -86,10 +87,12 @@ All still open except #2; "merged" means the main work landed and hardware
 checks or follow-ups remain.
 
 - #1 auth for API / remote / pairing — merged (PRs #31, #37); left: TLS;
-  not verified on hardware (including the per-address limit, per-phone
-  list/revoke and `Host` allowlist).
+  pairing by code works on a real Pi; not verified there: staying paired
+  after a reboot, the per-address limit, per-phone list/revoke and `Host`
+  allowlist.
 - #2 return from Jellyfin to the PiellyBox screens — closed (PR #33); the
-  return key has not been checked on hardware.
+  default return key (Home) is kept by a Panasonic TV, where `red`
+  works; auto-return not seen on hardware.
 - #3 captive portals — merged (PR #5); awaiting real-network verification.
 - #4 per-device hotspot passphrase — merged (PR #27); not verified on
   hardware (QR join, two boxes differ).
@@ -98,7 +101,8 @@ checks or follow-ups remain.
 - #15 playback on the Pi — HDMI sound done (PR #20); fresh-install sound
   check, no scans during playback, codec table open.
 - #16 field robustness — merged (PR #24).
-- #17 secrets and privileges — merged (PRs #26, #30, #32); not verified on hardware (upgrade to the `piellybox-kiosk` user).
+- #17 secrets and privileges — merged (PRs #26, #30, #32); the upgrade to
+  the `piellybox-kiosk` user has run on one Pi.
 - #18 v0.1 release — license, SECURITY.md, CI, versioned install done;
   owner settings, a hardware pass on `main` and the tag open.
 - #19 phone's own keyboard on the remote — merged (PR #22); real phones and

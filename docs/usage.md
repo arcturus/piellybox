@@ -9,7 +9,8 @@ How to set up, use, and maintain a PiellyBox day-to-day. (For *building* it, see
 ### Install on the Pi
 
 There are two ways onto a Pi; both end up running the same
-`scripts/install.sh`. **Neither has been verified on real hardware yet.**
+`scripts/install.sh`. **On a real Pi it has only run from a checkout**, not
+piped and not from the image.
 
 #### Option A — install by downloading
 
@@ -74,7 +75,7 @@ blank for a few minutes), builds the venv again, moves `piellybox`'s home to
 The config, the saved WiFi networks and Tailscale's login are kept. If it
 stops with "could not move piellybox's home", a `piellybox` process was still
 running: stop it (`sudo pkill -u piellybox`) and run the installer again.
-Not yet tried on a real box.
+Done on one real box so far: the Jellyfin login and the sound survived.
 
 #### Option B — flashable image
 
@@ -273,7 +274,8 @@ phones, the LAN, the tailnet, and other sites' pages in the kiosk).
 *Not yet verified on real hardware:* the automatic hotspot start, the retry
 after pairing and the wrong-password message, joining by the WiFi QR code,
 and the new setup screen (they have run in tests and the dev environment
-only; hotspot pairing itself worked once on a Pi with one Android phone).
+only; hotspot pairing itself worked on a Pi with an Android phone, in two
+homes, with older versions).
 
 Every boot after that is one-touch: power on, wait for Jellyfin.
 
@@ -348,10 +350,11 @@ The full list of keys and what reads each one is in
 
 **TV remote (HDMI-CEC)** drives the PiellyBox screens and Jellyfin — no
 keyboard or mouse. Turn CEC on in the TV's settings (Sony *BRAVIA Sync*,
-Samsung *Anynet+*, LG *SimpLink*, …) and use the Pi's HDMI0 port. When the box
+Samsung *Anynet+*, LG *SimpLink*, Panasonic *VIERA Link*, …) and use the Pi's HDMI0 port. When the box
 starts, it makes itself the TV's active input (the TV switches to it): TVs only
 send remote keys to the active input. Arrows and OK have been seen working on
-one real TV so far; which other keys arrive depends on the TV — see
+two real TVs so far (a Sony and a Panasonic), Back on the Panasonic; which
+other keys arrive depends on the TV — see
 [`hw/cec.md`](../hw/cec.md). In Jellyfin, set *Settings → Display → Display
 mode* to **TV**, or the arrows only scroll the page.
 
@@ -394,16 +397,16 @@ not a real TV.*
 
 Back to Jellyfin: **Back** or **Home** on the TV remote, OK on **Back to
 Jellyfin**, or **▶ Back to Jellyfin on the TV** on the phone. Jellyfin
-should open still logged in (the kiosk keeps its browser profile); not
-verified on a Pi yet. Pressing Home while "Launching Jellyfin…" is on screen keeps
+should open still logged in (the kiosk keeps its browser profile). Pressing Home while "Launching Jellyfin…" is on screen keeps
 the menu instead. *Re-pick network* ends the menu: once the box is connected
 again it goes on to Jellyfin by itself. Leaving Jellyfin stops whatever is
 playing; where it resumes is up to Jellyfin.
 
 Plain **Back** is never taken: inside Jellyfin it is always Jellyfin's Back.
 
-**If Home does nothing in Jellyfin:** many TVs keep Home for their own menu
-and never pass it to the box. Pick another key in `config.yaml`
+**If Home does nothing in Jellyfin, or opens the TV's own menu:** many TVs
+keep Home for themselves and never pass it to the box (a Panasonic does this).
+Pick another key in `config.yaml`
 (`kiosk.return_key`), for example:
 
 ```bash
@@ -415,9 +418,10 @@ sudo piellybox-config set return_key home        # the default again
 With `back_long`, a short Back still reaches Jellyfin (it is sent when you let
 go of the key); holding it for about a second opens the menu, and from the
 menu goes back. [`hw/cec.md`](../hw/cec.md) shows how to see which keys your
-TV sends. The phone button works whatever the key. **Not verified on a real
-TV yet:** whether a Sony BRAVIA (the one TV tried so far) or any other TV
-sends Root Menu, a held Back or the colour keys to the box.
+TV sends. The phone button works whatever the key. **On real TVs:** `red`
+works on a Panasonic, which keeps Home; it breaks a held Back in two, so
+`back_long` can send Jellyfin a Back before the menu opens. Whether a Sony
+BRAVIA passes Home on is unknown.
 
 **When the connection drops while Jellyfin is on screen** (WiFi lost,
 Tailscale down, the home server off): after `kiosk.auto_return` seconds
@@ -625,7 +629,7 @@ code.
 A forgotten phone must pair again; its open remote is cut off at once. The
 TV's list is on its status screen: from Jellyfin, open the PiellyBox menu
 first (Home on the TV remote), or use a phone or SSH. None of this has been
-tried on a real Pi or phone yet.
+tried on a real Pi or phone yet (pairing itself has).
 
 <img src="screenshots/phones-remote.png" alt="the remote page's list of paired phones" width="300">
 <img src="screenshots/phones-tv.png" alt="the TV's list of paired phones" width="480">
@@ -692,8 +696,9 @@ pages on other sites from reaching the box through a name of their own
 (DNS rebinding).
 
 The details and remaining limits are in
-[`architecture.md`](architecture.md#authentication-and-phone-pairing). Not
-yet tried on a real phone or Pi: so far in desktop and headless Chrome only.
+[`architecture.md`](architecture.md#authentication-and-phone-pairing). Pairing
+with the code has worked on a real Pi with one phone; the rest has run in
+desktop and headless Chrome only.
 
 ## 4. Maintenance & troubleshooting
 
@@ -758,9 +763,9 @@ expiry has not been tried on the box yet; if the box stays on the error, run
 The screens, the pairing page and the phone remote also run in the QEMU dev
 VM, but there the app runs with fake WiFi/Tailscale and the installer, the
 systemd units (including the bare-X kiosk session) and the hotspot are not
-exercised. On a real Pi 4 only the install from a checkout and the kiosk
-start-up have run so far.
+exercised. What has run on a real Pi 4 is listed in the
+[README](../README.md#future-work--not-implemented).
 Hardware-only pieces are
-HDMI-CEC with a *real* TV remote (not yet verified; key names can vary by
-brand — see `hw/cec.md`), and Jellyfin video-decode performance. WiFi
+HDMI-CEC with a *real* TV remote (tried on two TVs; the keys that arrive vary
+by brand — see `hw/cec.md`), and Jellyfin video-decode performance. WiFi
 client↔AP switching on the Pi's chip is exercised for real only on hardware.

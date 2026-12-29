@@ -36,7 +36,7 @@ What has been tried, and on what:
 | Raspberry Pi 4 + Raspberry Pi OS Lite 64-bit (trixie) | tested: `install.sh` from a checkout, kiosk, Tailscale → Jellyfin, phone remote, hotspot pairing, HDMI sound |
 | Other Raspberry Pi models (Pi 5, Pi 3, Zero 2 W, …) | unknown — never run |
 | Raspberry Pi OS bookworm, 32-bit, or with a desktop | unknown — never run |
-| TVs over HDMI-CEC | arrow keys checked on one TV ([`hw/cec.md`](hw/cec.md)); other keys and TVs unknown |
+| TVs over HDMI-CEC | arrows and OK work on a Sony and a Panasonic, Back on the Panasonic; the Panasonic keeps Home for itself ([`hw/cec.md`](hw/cec.md)); media keys and other TVs unknown |
 | Flashable image (`build_image.sh`) and the piped install | not yet run on real hardware |
 | Develop workflow | tests: Python 3.11+ (CI runs them on Linux); `dev/dev.sh run` needs no Pi; the QEMU dev VM needs Linux + KVM |
 
@@ -51,8 +51,9 @@ If you run it on something not listed, an issue saying how it went is welcome
 | **Install by downloading** | a Pi already running Raspberry Pi OS Lite (64-bit) | `sudo ./scripts/install.sh` |
 | **Flashable image** | an SD card image that installs itself on first boot | `sudo scripts/build_image.sh` |
 
-> The two Pi paths (installer and image) are **not yet verified on real
-> hardware**; the dev VM does not exercise them. See
+> On a real Pi the installer has run from a checkout only; the piped install
+> and the image are **not yet verified on real hardware**. The dev VM does not
+> exercise any of them. See
 > [Future work](#future-work--not-implemented).
 
 ### 1. Develop
@@ -115,7 +116,8 @@ the WiFi country and HDMI-CEC. Re-running it is safe: it refreshes code and
 units and keeps an existing `/etc/piellybox/config.yaml`; on a box installed
 before this layout (home and code in `/opt/piellybox`, kiosk run as
 `piellybox`) it moves the Chromium profile to the kiosk user and rebuilds the
-venv as root's. This layout has not yet been verified on a real Pi. Then do
+venv as root's. That upgrade has run on one real Pi: the Jellyfin
+login and the sound survived it. Then do
 the [first-run setup](#first-run-setup). Details:
 [`docs/usage.md`](docs/usage.md).
 
@@ -343,17 +345,20 @@ Current behaviour, and what would change it:
   tailnet) is refused, as are requests from other websites. The control app
   speaks plain HTTP, so the token crosses the network in clear: someone who
   can watch the WiFi traffic (an open hotel network) could copy it. A paired
-  phone can do everything the TV can. Pairing is not yet tried on a real
-  phone or Pi. *Future:* TLS.
-- **Back from Jellyfin: built, not yet tried on a TV.** Home (CEC *Root
+  phone can do everything the TV can. Pairing with the code works on
+  a real Pi with one phone; the limit on wrong codes and forgetting a single
+  phone have only run in tests. *Future:* TLS.
+- **Back from Jellyfin: the default key does not work on every TV.** Home (CEC *Root
   Menu*) on the TV remote, or a button on the phone remote, brings up the
   PiellyBox menu over Jellyfin and goes back again; Back stays Jellyfin's.
   When the connection drops for 15 s while Jellyfin is on screen, the TV
   shows the PiellyBox screen that explains it
   ([`docs/usage.md`](docs/usage.md#getting-back-to-the-piellybox-menu-from-jellyfin)).
-  Not yet run on a Pi or a real TV: whether the one TV tried so far (a Sony
-  BRAVIA) passes Root Menu on over HDMI-CEC is unknown; for TVs that do not,
-  `kiosk.return_key` can be a held Back or a colour key, also unverified.
+  A Panasonic TV opened its own home screen on Home, so there the menu needs
+  `kiosk.return_key: red` (that TV does pass the red key on) or the phone
+  remote; both have worked on a real Pi. Whether a Sony BRAVIA passes Home on
+  is unknown, and the automatic switch when the connection drops has not been
+  seen on a Pi.
   Playback is not paused first (leaving Jellyfin stops it). *Future:*
   verification on real TVs.
 - **Captive-portal WiFi: handled for plain web sign-in pages, not yet
@@ -379,14 +384,16 @@ Current behaviour, and what would change it:
   the router soon). These, the pairing retry and the
   *wrong password* / *network not found* messages have run in tests and the
   dev environment only — not yet on a Pi, with an iOS phone, or a phone
-  camera scanning the join code.
+  camera scanning the join code. (An Android phone has set up the WiFi over
+  the hotspot on a Pi twice, with versions older than these changes.)
 - **Partly verified on real hardware.** On a Pi 4 with Raspberry Pi OS Lite
   (64-bit, trixie): `install.sh` from a checkout, the bare-X kiosk, WiFi →
-  Tailscale → Jellyfin end to end, the phone remote, the TV remote's arrows
-  over HDMI-CEC on one TV ([`hw/cec.md`](hw/cec.md)), the setup hotspot with
-  phone pairing (one Android phone), and sound over HDMI with PipeWire (set up
+  Tailscale → Jellyfin end to end, the phone remote, the TV remote
+  over HDMI-CEC on two TVs (arrows and OK on both, Back on one;
+  [`hw/cec.md`](hw/cec.md)), the setup hotspot with phone pairing (Android
+  only), and sound over HDMI with PipeWire (set up
   by hand on that box; a fresh install of it is not yet checked). Not yet run
-  on a real Pi: the other CEC keys and other TVs, the flashable image and its
+  on a real Pi: the media keys, other TVs, the flashable image and its
   first boot, the piped install, and real captive portals. The dev VM does not
   exercise `install.sh` or the production units.
 

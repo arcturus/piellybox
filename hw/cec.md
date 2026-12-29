@@ -95,7 +95,7 @@ network*, *Edit server*, *Diagnostics*, …) and back. It is set in
 
 | `return_key` | Key | Notes |
 |---|---|---|
-| `home` (default) | Root Menu (`09`), the remote's Home key on TVs that pass it on | many TVs keep Home for their own menu |
+| `home` (default) | Root Menu (`09`), the remote's Home key on TVs that pass it on | many TVs keep Home for their own menu; the Panasonic below does |
 | `back_long` | Back / Exit (`0D`, Samsung `91`) held for 1 s | a short Back still goes to Jellyfin, sent when the key is let go instead of when it is pressed. Needs the TV to send the *released* frame (`>> 04:45`), as the Sony below does; a TV that repeats the pressed frame while the key is held gets the menu after 1 s without letting go |
 | `red` `green` `yellow` `blue` | the colour keys (`72` `73` `74` `71`) | for TVs that keep Home and Back to themselves; these keys are not typed into Jellyfin |
 
@@ -109,16 +109,25 @@ sends, watch the traffic as above and press Home, Back (short and held) and
 a colour key: a key that prints no `>> 04:44:…` line never reaches the box.
 The phone remote's *PiellyBox menu* button works whatever the TV sends.
 
-**Not verified on hardware:** none of the three has been tried on a real TV
-yet. The Sony below sent arrows and Select; whether it passes on Root Menu,
-Back (and its release) or the colour keys has not been captured. Please
-record what your TV does in the table below.
+**On real TVs so far:**
+
+- *Panasonic* (table below): keeps Home, so `home` does nothing. Passes the
+  red key on: `return_key: red` works, both to the menu and back. A held Back repeats the pressed frame
+  about every 300 ms, but a hold of about 3 s also contained a release after
+  1 s, followed by a new press 0.12 s later. Replayed through the app's key
+  filter, that hold gives one short Back and then the long press, so with
+  `back_long` Jellyfin goes back a page before the menu opens.
+- *Sony BRAVIA*: arrows and Select captured; Root Menu, Back (and its release)
+  and the colour keys not.
+
+Please record what your TV does in the table below.
 
 ## Tested TVs
 
 | TV | Arrows + Select frames | Back | Home | Media keys | Notes |
 |---|---|---|---|---|---|
 | Sony BRAVIA (software v8.587-1000-1.200-1; model number not recorded) | received (`01`–`04`, `00`); arrows and OK work in Jellyfin (TV display mode), also after a reboot | not seen in the first capture | not tested (so the return key is not verified on it) | not tested | keys reach the box only while it is the active source — the app's `as` at start covers that (the TV switches to the box when it boots). Released frames (`04:45`) arrive |
+| Panasonic (model not recorded) | not captured; arrows and OK work | received (`0D`) and works; a held Back repeats and is broken in two (see above) | not received: the TV opens its own home screen | not tested | red received (`72`) and works as the return key; released frames (`04:45`) arrive |
 
 Please add a row for your TV (model, which keys arrive, anything odd).
 
