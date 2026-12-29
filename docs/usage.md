@@ -9,7 +9,8 @@ How to set up, use, and maintain a PiellyBox day-to-day. (For *building* it, see
 ### Install on the Pi
 
 There are two ways onto a Pi; both end up running the same
-`scripts/install.sh`. **Neither has been verified on real hardware yet.**
+`scripts/install.sh`. **On a real Pi it has only run from a checkout**, not
+piped and not from the image.
 
 #### Option A — install by downloading
 
@@ -74,7 +75,7 @@ blank for a few minutes), builds the venv again, moves `piellybox`'s home to
 The config, the saved WiFi networks and Tailscale's login are kept. If it
 stops with "could not move piellybox's home", a `piellybox` process was still
 running: stop it (`sudo pkill -u piellybox`) and run the installer again.
-Not yet tried on a real box.
+Done on one real box so far: the Jellyfin login and the sound survived.
 
 #### Option B — flashable image
 
@@ -396,8 +397,7 @@ not a real TV.*
 
 Back to Jellyfin: **Back** or **Home** on the TV remote, OK on **Back to
 Jellyfin**, or **▶ Back to Jellyfin on the TV** on the phone. Jellyfin
-should open still logged in (the kiosk keeps its browser profile); not
-verified on a Pi yet. Pressing Home while "Launching Jellyfin…" is on screen keeps
+should open still logged in (the kiosk keeps its browser profile). Pressing Home while "Launching Jellyfin…" is on screen keeps
 the menu instead. *Re-pick network* ends the menu: once the box is connected
 again it goes on to Jellyfin by itself. Leaving Jellyfin stops whatever is
 playing; where it resumes is up to Jellyfin.
@@ -418,9 +418,8 @@ sudo piellybox-config set return_key home        # the default again
 With `back_long`, a short Back still reaches Jellyfin (it is sent when you let
 go of the key); holding it for about a second opens the menu, and from the
 menu goes back. [`hw/cec.md`](../hw/cec.md) shows how to see which keys your
-TV sends. The phone button works whatever the key. **Not verified on a real
-TV yet:** no return key has been tried on a TV with this version. A Panasonic
-passes on the red key, so use `red` there; it breaks a held Back in two, so
+TV sends. The phone button works whatever the key. **On real TVs:** `red`
+works on a Panasonic, which keeps Home; it breaks a held Back in two, so
 `back_long` can send Jellyfin a Back before the menu opens. Whether a Sony
 BRAVIA passes Home on is unknown.
 
@@ -630,7 +629,7 @@ code.
 A forgotten phone must pair again; its open remote is cut off at once. The
 TV's list is on its status screen: from Jellyfin, open the PiellyBox menu
 first (Home on the TV remote), or use a phone or SSH. None of this has been
-tried on a real Pi or phone yet.
+tried on a real Pi or phone yet (pairing itself has).
 
 <img src="screenshots/phones-remote.png" alt="the remote page's list of paired phones" width="300">
 <img src="screenshots/phones-tv.png" alt="the TV's list of paired phones" width="480">
@@ -697,8 +696,9 @@ pages on other sites from reaching the box through a name of their own
 (DNS rebinding).
 
 The details and remaining limits are in
-[`architecture.md`](architecture.md#authentication-and-phone-pairing). Not
-yet tried on a real phone or Pi: so far in desktop and headless Chrome only.
+[`architecture.md`](architecture.md#authentication-and-phone-pairing). Pairing
+with the code has worked on a real Pi with one phone; the rest has run in
+desktop and headless Chrome only.
 
 ## 4. Maintenance & troubleshooting
 

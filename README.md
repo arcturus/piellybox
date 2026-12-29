@@ -51,8 +51,9 @@ If you run it on something not listed, an issue saying how it went is welcome
 | **Install by downloading** | a Pi already running Raspberry Pi OS Lite (64-bit) | `sudo ./scripts/install.sh` |
 | **Flashable image** | an SD card image that installs itself on first boot | `sudo scripts/build_image.sh` |
 
-> The two Pi paths (installer and image) are **not yet verified on real
-> hardware**; the dev VM does not exercise them. See
+> On a real Pi the installer has run from a checkout only; the piped install
+> and the image are **not yet verified on real hardware**. The dev VM does not
+> exercise any of them. See
 > [Future work](#future-work--not-implemented).
 
 ### 1. Develop
@@ -115,7 +116,8 @@ the WiFi country and HDMI-CEC. Re-running it is safe: it refreshes code and
 units and keeps an existing `/etc/piellybox/config.yaml`; on a box installed
 before this layout (home and code in `/opt/piellybox`, kiosk run as
 `piellybox`) it moves the Chromium profile to the kiosk user and rebuilds the
-venv as root's. This layout has not yet been verified on a real Pi. Then do
+venv as root's. That upgrade has run on one real Pi: the Jellyfin
+login and the sound survived it. Then do
 the [first-run setup](#first-run-setup). Details:
 [`docs/usage.md`](docs/usage.md).
 
@@ -343,8 +345,9 @@ Current behaviour, and what would change it:
   tailnet) is refused, as are requests from other websites. The control app
   speaks plain HTTP, so the token crosses the network in clear: someone who
   can watch the WiFi traffic (an open hotel network) could copy it. A paired
-  phone can do everything the TV can. Pairing is not yet tried on a real
-  phone or Pi. *Future:* TLS.
+  phone can do everything the TV can. Pairing with the code works on
+  a real Pi with one phone; the limit on wrong codes and forgetting a single
+  phone have only run in tests. *Future:* TLS.
 - **Back from Jellyfin: the default key does not work on every TV.** Home (CEC *Root
   Menu*) on the TV remote, or a button on the phone remote, brings up the
   PiellyBox menu over Jellyfin and goes back again; Back stays Jellyfin's.
@@ -353,8 +356,9 @@ Current behaviour, and what would change it:
   ([`docs/usage.md`](docs/usage.md#getting-back-to-the-piellybox-menu-from-jellyfin)).
   A Panasonic TV opened its own home screen on Home, so there the menu needs
   `kiosk.return_key: red` (that TV does pass the red key on) or the phone
-  remote. Whether a Sony BRAVIA passes Home on is unknown, and the switch
-  itself has not been seen on a Pi.
+  remote; both have worked on a real Pi. Whether a Sony BRAVIA passes Home on
+  is unknown, and the automatic switch when the connection drops has not been
+  seen on a Pi.
   Playback is not paused first (leaving Jellyfin stops it). *Future:*
   verification on real TVs.
 - **Captive-portal WiFi: handled for plain web sign-in pages, not yet

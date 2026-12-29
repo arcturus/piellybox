@@ -48,8 +48,9 @@ linked issues.
   `Content-Security-Policy: frame-ancestors 'none'`, so another site cannot
   frame them (clickjacking). The kiosk's Chromium shows pages PiellyBox does
   not control (captive-portal sign-in pages, Jellyfin); they do not get the
-  TV page's access, but the setup does not isolate them further. Not yet
-  verified on a real Pi or phone. Details:
+  TV page's access, but the setup does not isolate them further. On a
+  real Pi, pairing one phone with the code has worked; the refusals above
+  have only run in tests. Details:
   [`docs/architecture.md`](docs/architecture.md#authentication-and-phone-pairing).
 - **The setup hotspot's passphrase is only a WPA2 passphrase** ([#4]).
   There is no shared default any more: every box makes its own random one at
@@ -107,7 +108,9 @@ linked issues.
   with a key of its choosing. Boxes installed before these changes get them
   (new sudoers file, root-owned code, kiosk user, Chromium profile moved with
   the Jellyfin login) when `install.sh` is run again; passwords already
-  logged stay until the old logs rotate out. Not yet verified on a real Pi.
+  logged stay until the old logs rotate out. The upgrade has run on one real
+  Pi (login and sound survived); the restrictions themselves were not probed
+  there.
 - **Secrets in the config file.** `/etc/piellybox/config.yaml` holds the
   Tailscale auth key until it has been used (it is then cleared) and saved
   WiFi passwords. Protect the SD card and SSH access accordingly; with the

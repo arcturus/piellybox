@@ -109,11 +109,10 @@ sends, watch the traffic as above and press Home, Back (short and held) and
 a colour key: a key that prints no `>> 04:44:…` line never reaches the box.
 The phone remote's *PiellyBox menu* button works whatever the TV sends.
 
-**On real TVs so far** (frames captured; the switch itself has not been tried
-with a real TV yet):
+**On real TVs so far:**
 
 - *Panasonic* (table below): keeps Home, so `home` does nothing. Passes the
-  red key on: use `return_key: red`. A held Back repeats the pressed frame
+  red key on: `return_key: red` works, both to the menu and back. A held Back repeats the pressed frame
   about every 300 ms, but a hold of about 3 s also contained a release after
   1 s, followed by a new press 0.12 s later. Replayed through the app's key
   filter, that hold gives one short Back and then the long press, so with
@@ -128,7 +127,7 @@ Please record what your TV does in the table below.
 | TV | Arrows + Select frames | Back | Home | Media keys | Notes |
 |---|---|---|---|---|---|
 | Sony BRAVIA (software v8.587-1000-1.200-1; model number not recorded) | received (`01`–`04`, `00`); arrows and OK work in Jellyfin (TV display mode), also after a reboot | not seen in the first capture | not tested (so the return key is not verified on it) | not tested | keys reach the box only while it is the active source — the app's `as` at start covers that (the TV switches to the box when it boots). Released frames (`04:45`) arrive |
-| Panasonic (model not recorded) | not captured; arrows and OK work | received (`0D`) and works; a held Back repeats and is broken in two (see above) | not received: the TV opens its own home screen | not tested | red received (`72`); released frames (`04:45`) arrive |
+| Panasonic (model not recorded) | not captured; arrows and OK work | received (`0D`) and works; a held Back repeats and is broken in two (see above) | not received: the TV opens its own home screen | not tested | red received (`72`) and works as the return key; released frames (`04:45`) arrive |
 
 Please add a row for your TV (model, which keys arrive, anything odd).
 
