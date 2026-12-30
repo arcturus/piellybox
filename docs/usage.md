@@ -431,7 +431,7 @@ screen. A drop shorter than that (one missed check) leaves Jellyfin alone.
 When the connection is back, the box goes back to Jellyfin by itself.
 `sudo piellybox-config set auto_return 0` turns this off (Jellyfin then stays
 on screen, showing its own errors); a hotel sign-in page that comes back
-still switches at once. Not verified on a Pi yet.
+still switches at once.
 
 ![the status screen the TV returns to when Jellyfin stops answering](screenshots/auto-return.png)
 

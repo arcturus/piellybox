@@ -1,12 +1,12 @@
 # PiellyBox
 
-A portable Raspberry Pi 4 that turns any TV/projector + any WiFi into **your home
+A portable Raspberry Pi that turns any TV/projector + any WiFi into **your home
 Jellyfin**, wherever you go. Boots straight into a kiosk UI, auto-connects to a
 known network (or lets you pick one with the TV remote), connects to your home
 over Tailscale, and launches Jellyfin fullscreen.
 
 No keyboard, no mouse required. The TV's own remote drives the PiellyBox
-screens and Jellyfin over HDMI-CEC (arrows checked on one real TV so far — see
+screens and Jellyfin over HDMI-CEC (tried on two TVs so far, see
 [`hw/cec.md`](hw/cec.md)); your phone is a second mouse/keyboard.
 
 PiellyBox is an independent project. It is not affiliated with, endorsed by or
@@ -17,7 +17,8 @@ trademark of Raspberry Pi Ltd.
 ## Requirements
 
 - **A Raspberry Pi 4** with its power supply (the official 5 V / 3 A USB-C one
-  or equivalent) and a microSD card for the OS.
+  or equivalent) and a microSD card for the OS. A Pi 5 may work but has not
+  been tried; if you try one, please tell us how it went.
 - **Raspberry Pi OS Lite (64-bit), Debian 13 "trixie"** — no desktop needed.
 - **A Jellyfin server you already run**, reachable over Tailscale (PiellyBox
   is only a player for it; it does not include a server).
@@ -33,10 +34,11 @@ What has been tried, and on what:
 
 | Hardware / OS | Status |
 |---|---|
-| Raspberry Pi 4 + Raspberry Pi OS Lite 64-bit (trixie) | tested: `install.sh` from a checkout, kiosk, Tailscale → Jellyfin, phone remote, hotspot pairing, HDMI sound |
-| Other Raspberry Pi models (Pi 5, Pi 3, Zero 2 W, …) | unknown — never run |
+| Raspberry Pi 4 + Raspberry Pi OS Lite 64-bit (trixie) | tested: `install.sh` from a checkout, kiosk, Tailscale → Jellyfin, phone remote, phone pairing with the TV's code, WiFi setup from an Android phone (with an older version), HDMI sound |
+| Raspberry Pi 5 | not tried yet; the display may need extra setup |
+| Other Raspberry Pi models (Pi 3, Zero 2 W, …) | unknown — never run |
 | Raspberry Pi OS bookworm, 32-bit, or with a desktop | unknown — never run |
-| TVs over HDMI-CEC | arrows and OK work on a Sony and a Panasonic, Back on the Panasonic; the Panasonic keeps Home for itself ([`hw/cec.md`](hw/cec.md)); media keys and other TVs unknown |
+| TVs over HDMI-CEC | arrows and OK work on a Sony and a Panasonic, Back on the Panasonic; the Panasonic keeps Home for itself, so there the red key opens the menu ([`hw/cec.md`](hw/cec.md)); media keys and other TVs unknown |
 | Flashable image (`build_image.sh`) and the piped install | not yet run on real hardware |
 | Develop workflow | tests: Python 3.11+ (CI runs them on Linux); `dev/dev.sh run` needs no Pi; the QEMU dev VM needs Linux + KVM |
 
@@ -47,7 +49,7 @@ If you run it on something not listed, an issue saying how it went is welcome
 
 | Workflow | For | Start here |
 |---|---|---|
-| **Develop** | working on the app/UI on any Linux box, no Pi needed | `bash dev/dev.sh run` |
+| **Develop** | working on the app/UI on Linux or macOS, no Pi needed | `bash dev/dev.sh run` |
 | **Install by downloading** | a Pi already running Raspberry Pi OS Lite (64-bit) | `sudo ./scripts/install.sh` |
 | **Flashable image** | an SD card image that installs itself on first boot | `sudo scripts/build_image.sh` |
 
@@ -87,8 +89,8 @@ desktop needed — the kiosk brings its own bare X session):
 git clone https://github.com/arcturus/piellybox && cd piellybox && sudo ./scripts/install.sh
 
 # or without a checkout: download, read, run (same tag or commit for the script
-# and the source it fetches; no release is tagged yet — until then a commit, or main)
-REF=v0.1.0
+# and the source it fetches); no release is tagged yet, so this takes main
+REF=main
 curl -fsSLo install.sh "https://raw.githubusercontent.com/arcturus/piellybox/$REF/scripts/install.sh"
 less install.sh && sudo PIELLYBOX_REF="$REF" bash install.sh
 ```
@@ -171,13 +173,15 @@ BOOT → SPLASH
                                          new + secured: password via phone
                                          → connect → loop back
 
-STATUS screen while the home link comes up: big WiFi / Tailscale / Jellyfin
-indicators, "re-pick network", "edit server", "diagnostics".
+STATUS screen while the home link comes up: WiFi / Tailscale / home node /
+Jellyfin indicators, "re-pick network", "edit server", "diagnostics", "pair a
+phone", "paired phones". The same screen is the menu over Jellyfin.
 ```
 
 ## The screens
 
-Every state below is a real capture from the running kiosk (QEMU dev VM, 1024×768).
+These are captures of the real app in the development environment (simulated WiFi
+and Tailscale, 1024×768), not photos of a TV.
 
 **Splash** — scanning for known networks on boot.
 ![splash](docs/screenshots/splash.png)
@@ -190,8 +194,9 @@ Every state below is a real capture from the running kiosk (QEMU dev VM, 1024×7
 **Status screen** — shown while WiFi is up and the Tailscale/Jellyfin link is
 still coming up. Once PiellyBox holds a tailnet IP, the top banner shows the
 configured Jellyfin URL + this device's tailnet IP until the handoff to Jellyfin.
-From Jellyfin, Home on the TV remote (or the phone remote's *PiellyBox menu*
-button) brings this screen back as a menu with *Back to Jellyfin*.
+From Jellyfin, Home on the TV remote (or the key set as `return_key`, or the
+phone remote's *PiellyBox menu* button) brings this screen back as a menu with
+*Back to Jellyfin*.
 ![status with banner](docs/screenshots/status.png)
 
 **Error screen** — shown after 60 s stuck, with the failing step named; OK retries.
@@ -201,17 +206,18 @@ long as the box holds a tailnet IP.
 
 **Phone pairing** — a new secured network needs a passphrase: PiellyBox flips into
 its own `PiellyBox-Setup` hotspot (WPA2 with a password of its own, shown on the TV)
-and shows two QR codes on the TV: one to join the hotspot, one for the setup page; the
+and shows two QR codes on the TV: one to join the hotspot, one for the setup page (with a
+6-digit code for a phone that opens the page by hand); the
 phone types the target network's password on its real keyboard (no assumptions about
 the phone's own network). With no network and nothing pressed for 60 s, the box
-starts this by itself. (Captured from the dev app, with a throwaway passphrase.)
+starts this by itself. (The passphrase in the capture is made up.)
 ![pairing](docs/screenshots/pairing.png)
 
 **Captive portal** — the WiFi is up but the network wants its sign-in page
 completed first (hotels, cafés): the box says so instead of timing out, and
 offers *Open sign-in page*, *Pick another network* and *Check again*, plus a QR
-for the phone remote. The four captures below come from the dev environment's
-simulated portal, not from a real hotel network.
+for the phone remote. This capture and the next three use a simulated portal,
+not a real hotel network.
 ![portal detected](docs/screenshots/portal-detected.png)
 
 **Sign-in page on the TV** — *Open sign-in page* sends the kiosk to the
@@ -232,13 +238,13 @@ UI back and carries on to Tailscale and Jellyfin with no further action.
 the kiosk navigates to Jellyfin.
 ![ready](docs/screenshots/ready.png)
 
-**Diagnostics** — status screen → Diagnostics: SSID, Tailscale up, device tailnet
-IP, home-node and Jellyfin reachability in five lines.
-![diagnostics](docs/screenshots/diag.png)
+**Diagnostics** — status screen → Diagnostics: a pop-up with the WiFi name, Tailscale
+up, this device's tailnet IP, home-node and Jellyfin reachability, and any
+setting in `config.yaml` that was ignored.
 
 **Phone-as-mouse remote** — open `http://<pi-ip>:8080/remote` on any device on the
 same network: drag = move (orange dot on the TV shows exactly where you point),
-tap/click, scroll, plus a virtual keyboard for typing. A phone pairs once with a
+tap/click, scroll, plus typing with the phone's own keyboard. A phone pairs once with a
 6-digit code the TV shows (scanning a QR from the TV does it without typing);
 only the TV's own screen and paired phones can use the control app. *Phones*
 on the remote page, or *Paired phones* on the TV's status screen, lists the
@@ -249,8 +255,8 @@ can be turned off on a trusted network
 
 **Phone D-pad** — *✚ Pad* on the remote swaps the touchpad for arrows, OK, Back
 and Home (the TV remote's keys; hold an arrow to repeat). It is the quick way
-around Jellyfin, best with Jellyfin's *Display mode* set to **TV**. Captured in
-the dev environment before any WiFi is set up, hence the banner.
+around Jellyfin, best with Jellyfin's *Display mode* set to **TV**.
+
 <img src="docs/screenshots/remote-dpad.png" alt="phone remote D-pad" width="300">
 
 **Kiosk** — where you end up: Jellyfin fullscreen in Chromium. The kiosk uses a
@@ -266,7 +272,7 @@ nobody has pressed anything for 60 s, the Pi flips into its own WPA2 access poin
 install, or on the flashable image's first boot) and shown on the TV in large
 letters, next to a QR code that joins the phone to it without typing. You join it
 with your phone, open the setup page (second QR on the TV, or
-`http://192.168.4.1:8080/pair`), pick the target SSID from the scan taken just
+`http://192.168.4.1:8080/pair` and the 6-digit code on the TV), pick the target SSID from the scan taken just
 before the hotspot came up, and type the password on the phone's real keyboard.
 The box then drops the hotspot and the result appears on the TV. No assumptions
 about the phone's own network. (An unknown *open* network picked on the TV
@@ -286,7 +292,8 @@ config/            config.example.yaml  → copied to /etc/piellybox/config.yaml
 src/control_app/   FastAPI app: state machine, WiFi/Tailscale wrappers,
                    TV kiosk SPA (static/), phone-pairing endpoint, CEC bridge,
                    connectivity.py (captive-portal probe),
-                   apconf.py (renders the hotspot's hostapd/dnsmasq config)
+                   apconf.py (renders the hotspot's hostapd/dnsmasq config),
+                   auth.py (phone pairing codes and tokens)
 services/          systemd units (control, kiosk, hostapd, dnsmasq, watchdog)
 scripts/           install.sh (the one installer: from a checkout or piped),
                    build_image.sh (flashable image; runs install.sh on first
@@ -347,21 +354,19 @@ Current behaviour, and what would change it:
   speaks plain HTTP, so the token crosses the network in clear: someone who
   can watch the WiFi traffic (an open hotel network) could copy it. A paired
   phone can do everything the TV can. Pairing with the code works on
-  a real Pi with one phone; the limit on wrong codes and forgetting a single
-  phone have only run in tests. *Future:* TLS.
-- **Back from Jellyfin: the default key does not work on every TV.** Home (CEC *Root
-  Menu*) on the TV remote, or a button on the phone remote, brings up the
-  PiellyBox menu over Jellyfin and goes back again; Back stays Jellyfin's.
-  When the connection drops for 15 s while Jellyfin is on screen, the TV
-  shows the PiellyBox screen that explains it
+  a real Pi, and the phone stays paired after a reboot; the limit on wrong
+  codes and forgetting a phone have only run in tests. *Future:* TLS.
+- **Back from Jellyfin: the default key does not work on every TV.** Home
+  (CEC *Root Menu*) on the TV remote, or a button on the phone remote, brings
+  up the PiellyBox menu over Jellyfin and goes back again; Back stays
+  Jellyfin's. Some TVs keep Home for themselves: on a Panasonic,
+  `sudo piellybox-config set return_key red` makes the red key do it. Whether
+  a Sony BRAVIA passes Home on is unknown. When the connection drops for 15 s
+  while Jellyfin is on screen, the TV shows the PiellyBox screen that explains
+  it, and Jellyfin comes back with the connection
   ([`docs/usage.md`](docs/usage.md#getting-back-to-the-piellybox-menu-from-jellyfin)).
-  A Panasonic TV opened its own home screen on Home, so there the menu needs
-  `kiosk.return_key: red` (that TV does pass the red key on) or the phone
-  remote; both have worked on a real Pi. Whether a Sony BRAVIA passes Home on
-  is unknown, and the automatic switch when the connection drops has not been
-  seen on a Pi.
-  Playback is not paused first (leaving Jellyfin stops it). *Future:*
-  verification on real TVs.
+  All of this has worked on a real Pi. Playback is not paused first (leaving
+  Jellyfin stops it). *Future:* more TVs.
 - **Captive-portal WiFi: handled for plain web sign-in pages, not yet
   verified on a real one.** The box detects a network that needs a
   click-through page (hotels, cafés), shows that page on the TV and continues
@@ -387,16 +392,12 @@ Current behaviour, and what would change it:
   dev environment only — not yet on a Pi, with an iOS phone, or a phone
   camera scanning the join code. (An Android phone has set up the WiFi over
   the hotspot on a Pi twice, with versions older than these changes.)
-- **Partly verified on real hardware.** On a Pi 4 with Raspberry Pi OS Lite
-  (64-bit, trixie): `install.sh` from a checkout, the bare-X kiosk, WiFi →
-  Tailscale → Jellyfin end to end, the phone remote, the TV remote
-  over HDMI-CEC on two TVs (arrows and OK on both, Back on one;
-  [`hw/cec.md`](hw/cec.md)), the setup hotspot with phone pairing (Android
-  only), and sound over HDMI with PipeWire (set up
-  by hand on that box; a fresh install of it is not yet checked). Not yet run
-  on a real Pi: the media keys, other TVs, the flashable image and its
-  first boot, the piped install, and real captive portals. The dev VM does not
-  exercise `install.sh` or the production units.
+- **Partly verified on real hardware.** The [table above](#requirements)
+  lists what has run on a real Pi. Not yet run on one: a fresh install's sound
+  (on the test box it was first set up by hand), the media keys, the flashable
+  image and its first boot, the piped install, real captive portals, and
+  [`hw/check.sh`](hw/check.sh), the security check meant for it. The dev VM
+  does not exercise `install.sh` or the production units.
 
 ## License
 

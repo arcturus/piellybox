@@ -68,7 +68,7 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
 - Keep README, `docs/*.md` and code comments in step with the code in the
   same change. The README PDF is generated (`dev/dev.sh pdf`), never edited.
 - Screenshots in `docs/screenshots/` are real captures (dev VM or
-  `dev/dev.sh portal-shots`), not mock-ups.
+  `dev/dev.sh screens-shots`, `portal-shots`, …), not mock-ups.
 - Pi-specific commands are thin wrappers, mocked in `tests/`; anything that
   shells out needs a test with the command mocked.
 - The control API needs a paired device (epic #1; `require_pairing`, on by
@@ -88,12 +88,12 @@ All still open except #2; "merged" means the main work landed and hardware
 checks or follow-ups remain.
 
 - #1 auth for API / remote / pairing — merged (PRs #31, #37); left: TLS;
-  pairing by code works on a real Pi; not verified there: staying paired
-  after a reboot, the per-address limit, per-phone list/revoke and `Host`
+  pairing by code and staying paired after a reboot work on a real Pi; not
+  verified there: the per-address limit, per-phone list/revoke and `Host`
   allowlist.
 - #2 return from Jellyfin to the PiellyBox screens — closed (PR #33); the
   default return key (Home) is kept by a Panasonic TV, where `red`
-  works; auto-return not seen on hardware.
+  works; auto-return works on a real Pi too.
 - #3 captive portals — merged (PR #5); awaiting real-network verification.
 - #4 per-device hotspot passphrase — merged (PR #27); not verified on
   hardware (QR join, two boxes differ).
