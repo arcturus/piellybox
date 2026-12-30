@@ -57,11 +57,12 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
 - **Docs state current behaviour plainly**, including what is not done or not
   verified. On a real Pi 4: `install.sh` from a checkout, the kiosk, Tailscale
   → Jellyfin, the phone remote, CEC arrows and OK on two TVs (Back on
-  one), hotspot pairing (Android, before PR #27), HDMI sound
-  (PipeWire), the upgrade to root-owned code and the `piellybox-kiosk` user,
+  one), HDMI sound (PipeWire, also on a fresh install), hotspot pairing with
+  Android (join QR, auto-start, wrong password and retry, a passphrase that
+  differs between two installs), the upgrade to root-owned code and the `piellybox-kiosk` user,
   phone pairing with a code and the return key (`red`, phone Home) have run;
-  not the image, the piped install, CEC media keys or other TVs, and not yet
-  the hotspot changes of PR #27 (per-box passphrase, join QR, auto-start), nor the PR #37 auth changes (per-address pairing
+  not the image, the piped install, CEC media keys or other TVs, an iPhone,
+  the hotspot's *network not found* message and unused-hotspot stops, nor the PR #37 auth changes (per-address pairing
   limit, per-phone list and revoke, `Host` check on pairing and with pairing off); captive
   portals were only tested against the simulated one. Don't claim otherwise; update README "Future work / not
   implemented" when that changes.
@@ -95,12 +96,12 @@ checks or follow-ups remain.
   default return key (Home) is kept by a Panasonic TV, where `red`
   works; auto-return works on a real Pi too.
 - #3 captive portals — merged (PR #5); awaiting real-network verification.
-- #4 per-device hotspot passphrase — merged (PR #27); not verified on
-  hardware (QR join, two boxes differ).
+- #4 per-device hotspot passphrase — merged (PR #27); QR join (Android)
+  and different passphrases on two installs work on a real Pi; iOS open.
 - #14 never stranded (hotspot auto-start, pairing retry) — merged (PR #27);
-  hardware exit criteria and iOS pairing open.
-- #15 playback on the Pi — HDMI sound done (PR #20); fresh-install sound
-  check, no scans during playback, codec table open.
+  auto-start and wrong password work on a real Pi; iOS pairing open.
+- #15 playback on the Pi — HDMI sound done (PR #20), fresh install
+  included; no scans during playback, codec table open.
 - #16 field robustness — merged (PR #24).
 - #17 secrets and privileges — merged (PRs #26, #30, #32); the upgrade to
   the `piellybox-kiosk` user has run on one Pi.

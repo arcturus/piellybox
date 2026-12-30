@@ -34,7 +34,7 @@ What has been tried, and on what:
 
 | Hardware / OS | Status |
 |---|---|
-| Raspberry Pi 4 + Raspberry Pi OS Lite 64-bit (trixie) | tested: `install.sh` from a checkout, kiosk, Tailscale → Jellyfin, phone remote, phone pairing with the TV's code, WiFi setup from an Android phone (with an older version), HDMI sound |
+| Raspberry Pi 4 + Raspberry Pi OS Lite 64-bit (trixie) | tested: `install.sh` from a checkout, kiosk, Tailscale → Jellyfin, phone remote, phone pairing with the TV's code, WiFi setup from an Android phone over the box's hotspot, HDMI sound |
 | Raspberry Pi 5 | not tried yet; the display may need extra setup |
 | Other Raspberry Pi models (Pi 3, Zero 2 W, …) | unknown — never run |
 | Raspberry Pi OS bookworm, 32-bit, or with a desktop | unknown — never run |
@@ -380,22 +380,20 @@ Current behaviour, and what would change it:
   cloning. The sign-in page is shown through Chromium's DevTools connection;
   without it the page cannot be opened. *Future:* verification on real
   networks.
-- **Per-box hotspot passphrase, automatic hotspot: not yet verified on real
-  hardware.** Each box makes its own random hotspot passphrase at install
+- **WiFi setup from a phone: checked with Android, not yet with an iPhone.** Each box makes its own random hotspot passphrase at install
   (a box upgraded from the old shared default gets a new one); the TV shows it
   with a WiFi-join QR code, and only the TV's own page can read it from the
   API. With no network and no input for 60 s the hotspot starts by itself, and
   an unused one stops after 10 minutes (after 2 when it started by itself on a
   box that knows a network, e.g. after a power cut, so the box gets back on
-  the router soon). These, the pairing retry and the
-  *wrong password* / *network not found* messages have run in tests and the
-  dev environment only — not yet on a Pi, with an iOS phone, or a phone
-  camera scanning the join code. (An Android phone has set up the WiFi over
-  the hotspot on a Pi twice, with versions older than these changes.)
+  the router soon). On a real Pi, with an Android phone: joining by the QR
+  code, the hotspot starting by itself, the *wrong password* message and
+  trying again have worked, and a second install got a different passphrase.
+  The *network not found* message and the 2- and 10-minute stops have only
+  run in tests and the dev environment.
 - **Partly verified on real hardware.** The [table above](#requirements)
-  lists what has run on a real Pi. Not yet run on one: a fresh install's sound
-  (on the test box it was first set up by hand), the media keys, the flashable
-  image and its first boot, the piped install, real captive portals, and
+  lists what has run on a real Pi. Not yet run on one: the media keys, the
+  flashable image and its first boot, the piped install, real captive portals, and
   [`hw/check.sh`](hw/check.sh), the security check meant for it. The dev VM
   does not exercise `install.sh` or the production units.
 
