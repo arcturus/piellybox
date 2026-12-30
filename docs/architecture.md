@@ -285,7 +285,7 @@ flag is still set, so a PiellyBox page that is on screen shows the menu. Playbac
 paused before leaving Jellyfin: navigating away stops it, and where it resumes
 depends on what Jellyfin had saved. On a real Pi the
 switch has worked both ways with `red` on a Panasonic TV and with the phone's
-Home; auto-return has not been seen there. That TV keeps Root Menu for its
+Home, and auto-return has too. That TV keeps Root Menu for its
 own home screen, so the default return key does nothing, and it breaks a held
 Back in two (see [`hw/cec.md`](../hw/cec.md)).
 
