@@ -110,9 +110,8 @@ starting X the unit runs `chvt 7` as root: systemd-logind only gives the
 graphics devices to the session on the active console, and at boot that is
 tty1, so without it Xorg gets "paused" devices, finds no screen and exits in a
 loop. This start-up has run on a Pi 4 (Raspberry Pi OS Lite 64-bit, trixie)
-installed with `install.sh`, with the TV on HDMI0 — with the kiosk running as
-`piellybox`, before it had its own user, X cookie and `xhost` rule; the
-current version has not run on a Pi yet.
+installed with `install.sh`, with the TV on HDMI0, both upgraded from the
+older layout and as a fresh install.
 
 ## State machine (`state.py`)
 
@@ -492,10 +491,11 @@ or tailscale's `--auth-key=file:`, and removes the file when the command
 returns. So neither sudo's log nor a process list shows them. As defence in
 depth the sudoers file also has `Defaults:piellybox !log_allowed, !log_input,
 !log_output` (sudo ≥ 1.8.29; bookworm and trixie ship 1.9.x): allowed
-commands of the `piellybox` user are not logged at all. What this assumes and
-has not been checked on a Pi yet: that NetworkManager stores a password
-given through `passwd-file` with the profile (system-owned secret, so a saved
-network still joins after a reboot), and the whole flow on real hardware.
+commands of the `piellybox` user are not logged at all. Joining a network
+with a password typed on the phone has worked on a real Pi. Not yet checked
+there: that NetworkManager stores a password given through `passwd-file` with
+the profile (system-owned secret, so a saved network still joins after a
+reboot).
 
 **Root runs only root-owned code.** Root runs code from `/opt/piellybox`:
 the `ExecStartPre`/`ExecStopPost` of `piellybox-hostapd.service`
@@ -559,8 +559,10 @@ a random name in the directory (`mkstemp`: `O_CREAT|O_EXCL`, so never an existin
 `sudo piellybox-config set …` can no longer be turned into a root write of
 `piellybox`'s choosing (`tests/test_install_layout.py`). A power cut between
 creating and renaming that file leaves a stray `config.yaml.<random>.tmp`
-(mode 600) behind; nothing removes it. None of this ownership layout, and
-not the hotspot unit's `setpriv` step, has run on a Pi yet.
+(mode 600) behind; nothing removes it. A fresh install and an
+upgrade with this layout, and the hotspot started from it, have run on a real
+Pi; the ownership and modes themselves were not inspected there
+(`hw/check.sh` does that).
 
 ### Pairing connect and the setup hotspot
 
@@ -678,8 +680,8 @@ page needs no token. On by default (`require_pairing: true`); the owner's
 decisions: it can be switched off in `config.yaml`, and the tailnet gets no
 special trust (a tailnet address is treated like a LAN one). The code is in
 `src/control_app/auth.py` (the code and the token file, no FastAPI) and the
-`_deny` / `_ws_admit` rules in `app.py`. Pairing one phone with the code has
-worked on a real Pi; the rest has run only in tests and in desktop and
+`_deny` / `_ws_admit` rules in `app.py`. Pairing one phone with the code, and
+it staying paired after a reboot, have worked on a real Pi; the rest has run only in tests and in desktop and
 headless Chrome.
 
 **Who is calling.**

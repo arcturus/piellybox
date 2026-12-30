@@ -271,11 +271,10 @@ the control app makes one when it starts. To see it: the TV's setup screen, or
 from the control app (`GET /api/config` leaves it out for every other caller:
 phones, the LAN, the tailnet, and other sites' pages in the kiosk).
 
-*Not yet verified on real hardware:* the automatic hotspot start, the retry
-after pairing and the wrong-password message, joining by the WiFi QR code,
-and the new setup screen (they have run in tests and the dev environment
-only; hotspot pairing itself worked on a Pi with an Android phone, in two
-homes, with older versions).
+*Checked on a real Pi with an Android phone:* the automatic hotspot start,
+joining by the WiFi QR code, the wrong-password message and trying again.
+*Not yet verified there:* an iPhone, the *network not found* message, and the
+stop of an unused hotspot (tests and the dev environment only).
 
 Every boot after that is one-touch: power on, wait for Jellyfin.
 

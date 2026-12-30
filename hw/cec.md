@@ -144,8 +144,8 @@ focus, so Left/Right and OK seem to do nothing.
 - With no network (so no phone remote either) and a TV that forwards no keys,
   the box starts its setup hotspot by itself after 60 s without input
   (`setup_ap.auto_start`), and a phone can set up the WiFi from there. Any CEC
-  key that reaches the box restarts that countdown. Not yet verified on
-  hardware.
+  key that reaches the box restarts that countdown. The automatic start has
+  worked on a real Pi.
 - The way back from Jellyfin to the PiellyBox menu depends on which keys the
   TV forwards: see [Return key](#return-key-from-jellyfin-to-the-piellybox-menu).
 - The kiosk must run under X11 for `xdotool`; `piellybox-kiosk.service` starts
