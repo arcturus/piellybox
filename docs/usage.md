@@ -23,9 +23,9 @@ from a checkout, or download it, read it, and run it:
 git clone https://github.com/arcturus/piellybox && cd piellybox && sudo ./scripts/install.sh
 
 # or without a checkout: download, read, run — the same tag or commit for the
-# script and for the source it fetches (no release is tagged yet: until there
-# is one, use a commit you have looked at, or main)
-REF=v0.1.0
+# script and for the source it fetches (no release is tagged yet, so this takes
+# main; a commit you have looked at works too)
+REF=main
 curl -fsSLo install.sh "https://raw.githubusercontent.com/arcturus/piellybox/$REF/scripts/install.sh"
 less install.sh
 sudo PIELLYBOX_REF="$REF" bash install.sh
@@ -53,8 +53,11 @@ app (home `/var/lib/piellybox`) and `piellybox-kiosk` for Xorg and Chromium
 Jellyfin login lives) — copies the app to `/opt/piellybox` and builds its venv
 there, both owned by root and read-only to the service users, drops
 `/etc/piellybox/config.yaml` (readable by `piellybox` only, chmod 600),
-writes `/etc/sudoers.d/piellybox` (only the exact commands the app runs; the
-kiosk user gets none), allows the kiosk service to start the X server, sets
+writes `/etc/sudoers.d/piellybox` (the hotspot units, `nmcli radio wifi on` and
+two root-owned wrappers for WiFi and Tailscale changes; the kiosk user gets
+none), sets Chromium policies that keep save-password and permission prompts off
+the TV, sends sound over HDMI only (`dtparam=audio=off`: the headphone jack is
+turned off after the next reboot), allows the kiosk service to start the X server, sets
 the WiFi country from `wifi_country` — only when the config names one;
 otherwise it keeps the country the system already has (e.g. chosen in
 Raspberry Pi Imager) and writes it into `wifi_country` — enables HDMI-CEC,
@@ -84,7 +87,13 @@ about 8 GB free, and network):
 
 ```bash
 sudo [VAR=value …] scripts/build_image.sh [output.img]
-# default output: dist/piellybox-rpi-<date>.img (+ SHA256SUMS next to it)
+# e.g.
+sudo JELLYFIN_URL=http://jellyfin.<tailnet>.ts.net:8096 HOME_NODE=jellyfin \
+     TS_AUTHKEY=tskey-auth-… WIFI_COUNTRY=ES \
+     WIFI_SSID=MyWifi WIFI_PASSWORD=secret \
+     PI_USER=pi PI_PASSWORD=changeme \
+     scripts/build_image.sh
+# default output: dist/piellybox-rpi-<date>.img (+ SHA256SUMS next to it); flash it:
 sudo dd if=dist/piellybox-rpi-<date>.img of=/dev/sdX bs=4M status=progress && sync
 ```
 
@@ -346,6 +355,28 @@ The full list of keys and what reads each one is in
 [`architecture.md`](architecture.md#configuration-single-source-of-truth).
 
 ## 2. Day-to-day use
+
+### What happens at power-on
+
+```
+BOOT → SPLASH
+  └─ scan known WiFi (auto-connect strongest)
+       ├─ connected → captive portal in the way? (hotel/café sign-in page)
+       │     │            └─ yes → PORTAL screen → sign-in page on the TV,
+       │     │                     filled in from the phone → carries on below
+       │     └─ start Tailscale → wait for home link
+       │                └─ up → kiosk loads Jellyfin [OK]
+       └─ none/failed → WIFI PICKER (TV-remote navigable)
+                          └─ pick SSID → known/open: connect directly
+                                         new + secured: password via phone
+                                         → connect → loop back
+
+STATUS screen while the home link comes up: WiFi / Tailscale / home node /
+Jellyfin indicators, "re-pick network", "edit server", "diagnostics", "pair a
+phone", "paired phones". The same screen is the menu over Jellyfin.
+```
+
+### The TV remote
 
 **TV remote (HDMI-CEC)** drives the PiellyBox screens and Jellyfin — no
 keyboard or mouse. Turn CEC on in the TV's settings (Sony *BRAVIA Sync*,
@@ -707,8 +738,8 @@ desktop and headless Chrome only.
 | Banner shows but home stays offline | Home node down, or its MagicDNS name differs from `home_node`. Fix: `piellybox-config set home_node <correct-name>` — or try the URL in the banner from another device on your tailnet. |
 | Jellyfin dot red (TS online) | Server not answering `GET /health` at `jellyfin_url`. Status screen → *Edit server*, or `piellybox-config set jellyfin_url …` over SSH. If the name does not resolve on the Pi (`getent hosts <host>` is empty): [Jellyfin name that only resolves at home](#jellyfin-name-that-only-resolves-at-home). |
 | Forgot the Pi's address | It has a normal DHCP lease on whatever network it joined; check your router, or SSH via its tailnet name (`ssh <user>@<hostname>.<tailnet>`). |
-| No sound from the TV | `install.sh` sets up PipeWire and turns the headphone jack off (`dtparam=audio=off`, needs a reboot). Check: `cat /proc/asound/cards` lists `vc4hdmi0` as card 0; `speaker-test -c 2 -t wav -l 1` speaks from the TV; with a video playing, `sudo -u piellybox XDG_RUNTIME_DIR=/run/user/$(id -u piellybox) wpctl status` shows the HDMI 0 sink as default (`*`). Use the Pi's HDMI0 port. |
-| Sound too quiet | Volume is meant to be set on the TV; the box's own output should be at 100%. Check / fix: `sudo -u piellybox XDG_RUNTIME_DIR=/run/user/$(id -u piellybox) wpctl get-volume @DEFAULT_AUDIO_SINK@`, then `… wpctl set-volume @DEFAULT_AUDIO_SINK@ 100%` (remembered across reboots). New installs start at 100%. |
+| No sound from the TV | `install.sh` sets up PipeWire and turns the headphone jack off (`dtparam=audio=off`, needs a reboot). Check: `cat /proc/asound/cards` lists `vc4hdmi0` as card 0; `speaker-test -c 2 -t wav -l 1` speaks from the TV; with a video playing, `sudo -u piellybox-kiosk XDG_RUNTIME_DIR=/run/user/$(id -u piellybox-kiosk) wpctl status` shows the HDMI 0 sink as default (`*`). Use the Pi's HDMI0 port. |
+| Sound too quiet | Volume is meant to be set on the TV; the box's own output should be at 100%. Check / fix: `sudo -u piellybox-kiosk XDG_RUNTIME_DIR=/run/user/$(id -u piellybox-kiosk) wpctl get-volume @DEFAULT_AUDIO_SINK@`, then `… wpctl set-volume @DEFAULT_AUDIO_SINK@ 100%` (remembered across reboots). New installs start at 100%. |
 | Full reset of a bad state | `sudo systemctl restart piellybox-control` — the state machine re-observes from zero. |
 | WiFi needs a click-through page (hotel, café) | See [WiFi with a sign-in page](#wifi-with-a-sign-in-page-captive-portals): *Open sign-in page*, then fill it in with the phone remote. |
 | TV says "This WiFi needs sign-in" but the network has none | The network blocks or rewrites the test address. If home is reachable anyway the box moves on by itself; otherwise set another `portal_probe_url`, or `""` to turn detection off. |
@@ -778,8 +809,8 @@ and before rebooting. Not yet run on a real Pi.
 The screens, the pairing page and the phone remote also run in the QEMU dev
 VM, but there the app runs with fake WiFi/Tailscale and the installer, the
 systemd units (including the bare-X kiosk session) and the hotspot are not
-exercised. What has run on a real Pi 4 is listed in the
-[README](../README.md#future-work--not-implemented).
+exercised. What has run on a real Pi 4 is listed in
+[`status.md`](status.md).
 Hardware-only pieces are
 HDMI-CEC with a *real* TV remote (tried on two TVs; the keys that arrive vary
 by brand — see `hw/cec.md`), and Jellyfin video-decode performance. WiFi

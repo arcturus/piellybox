@@ -5,7 +5,8 @@ PiellyBox: a Raspberry Pi 4 that boots into a Chromium kiosk, gets onto WiFi
 past captive portals, joins the home tailnet and opens Jellyfin fullscreen.
 Inputs are only the TV remote (HDMI-CEC) and a phone browser. Start with
 `README.md`; the design is in `docs/architecture.md`, the dev loop in
-`docs/development.md`, the end-user guide in `docs/usage.md`.
+`docs/development.md`, the end-user guide in `docs/usage.md`, what has been
+tested and the known limits in `docs/status.md`.
 
 ## Commands
 
@@ -109,8 +110,10 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
   not the image, the piped install, CEC media keys or other TVs, an iPhone,
   the hotspot's *network not found* message and unused-hotspot stops, nor the PR #37 auth changes (per-address pairing
   limit, per-phone list and revoke, `Host` check on pairing and with pairing off); captive
-  portals were only tested against the simulated one. Don't claim otherwise; update README "Future work / not
-  implemented" when that changes.
+  portals were only tested against the simulated one. Don't claim otherwise; when that
+  changes, update `docs/status.md` and the README's short "Project status".
+- **The README stays short**: what it is, install, walkthrough, status. Detail
+  goes in `docs/`, with a link.
 - Keep README, `docs/*.md` and code comments in step with the code in the
   same change. The README PDF is generated (`dev/dev.sh pdf`), never edited.
 - Screenshots in `docs/screenshots/` are real captures (dev VM or

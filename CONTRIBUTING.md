@@ -18,7 +18,7 @@ Start with the [README](README.md); the design is in
   (check it for WiFi passwords or auth keys before posting — see
   [`SECURITY.md`](SECURITY.md)).
 - **"It works / doesn't work on my hardware"** reports are just as useful:
-  only a Pi 4 has been tested so far (see the support table in the README).
+  only a Pi 4 has been tested so far (see [`docs/status.md`](docs/status.md)).
 - **Security problems:** do not open a public issue; see
   [`SECURITY.md`](SECURITY.md).
 
@@ -71,8 +71,10 @@ coding assistants; keep the two in step).
   Commands the unprivileged `piellybox` user runs with `sudo -n` must also be
   allowed in the sudoers file `install.sh` writes — keep that list minimal.
 - **Docs state current behaviour plainly**, including what is not done or not
-  verified on real hardware. Don't claim otherwise; update the README's
-  "Future work / not implemented" section when that changes.
+  verified on real hardware. Don't claim otherwise; when that changes, update
+  `docs/status.md` and the README's short "Project status".
+- **The README stays short**: what it is, install, walkthrough, status. Detail
+  goes in `docs/`, with a link.
 - Keep the README, `docs/*.md` and code comments in step with the code in the
   same change.
 - Screenshots in `docs/screenshots/` are real captures (dev VM or

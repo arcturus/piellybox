@@ -10,9 +10,8 @@ quirks — see `dev/README.md`) and the Pi install itself — the VM does not ru
 The VM is your integration target for control-app and UI changes. "It works in
 the VM" covers that software; it does not prove the install on a Pi.
 
-This is the first of the repo's three workflows (develop / install by
-downloading / flashable image — see the [README](../README.md)); the other two
-are covered in [`usage.md`](usage.md).
+Installing on a Pi, with `install.sh` or as a flashable image, is covered in
+[`usage.md`](usage.md#1-one-time-setup).
 
 ## Without the VM: run the app locally
 
@@ -410,6 +409,35 @@ TV, Back and red from another), Jellyfin playback performance, and client↔AP s
 Pi's WiFi chip. The simulated CEC pipeline (`dev/fake-cec.py`,
 `dev/fake-cec-live.py`) emits the same TRAFFIC frames `cec-client -t p -d 8`
 logs on real hardware, through the real parser, pump and inject path.
+
+## Repository layout
+
+```
+config/            config.example.yaml  → copied to /etc/piellybox/config.yaml
+                   (the single source of truth, hotspot settings included)
+src/control_app/   FastAPI app: state machine, WiFi/Tailscale wrappers,
+                   TV kiosk SPA (static/), phone-pairing endpoint, CEC bridge,
+                   connectivity.py (captive-portal probe),
+                   apconf.py (renders the hotspot's hostapd/dnsmasq config),
+                   auth.py (phone pairing codes and tokens)
+services/          systemd units (control, kiosk, hostapd, dnsmasq, watchdog)
+scripts/           install.sh (the one installer: from a checkout or piped),
+                   build_image.sh (flashable image; runs install.sh on first
+                   boot) + lib/ (its helpers and the first-boot unit),
+                   kiosk-session.sh (the kiosk's X session: Chromium only),
+                   piellybox-config (host CLI), watchdog.sh
+hw/                hardware notes: cec.md (HDMI-CEC enablement and what has
+                   been checked on a real TV)
+                   check.sh - read-only security check, run on the Pi
+docs/              usage.md — end-user guide (setup, TV remote, phone mouse,
+                   troubleshooting) · status.md — what has been tested, limits ·
+                   architecture.md — state machine + input
+                   backends · development.md — dev VM workflow
+dev/               dev shim (run_dev.py), QEMU dev VM harness (qemu/), fake
+                   CEC, simulated captive portal, screenshot/PDF tooling
+tests/             unit tests with mocked nmcli/tailscale/cec-client
+.github/           CI (pytest + shellcheck), issue/PR templates, Dependabot
+```
 
 ## Files map (where things live)
 

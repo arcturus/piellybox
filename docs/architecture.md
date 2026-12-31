@@ -1122,4 +1122,4 @@ profile and `piellybox.yaml` and mark the install done
 (`/opt/piellybox/.installed`); until then it is retried on every boot. The
 first boot therefore needs internet (Ethernet or the preseeded WiFi). Commands
 and variables: `usage.md`. None of this has been verified on real hardware yet
-(README → "Future work / not implemented").
+(see [`status.md`](status.md)).
