@@ -6,9 +6,8 @@
    a phone browser (pairing, remote), and power. No keyboard/mouse needed.
 2. **One status screen.** Shown while WiFi is up and the home link is coming
    up, showing which of {WiFi, Tailscale, Jellyfin} is up and offering re-pick /
-   edit-server / diagnostics. (Returning to it from inside Jellyfin is not
-   implemented — see "Future work / not implemented" in the
-   [README](../README.md#future-work--not-implemented).)
+   edit-server / diagnostics. It can be brought up again from inside Jellyfin
+   — see [Return from Jellyfin](#return-from-jellyfin).
 3. **Grow without rewriting.** The input layer and the connectivity layer are
    both interfaces with swappable backends (see below).
 4. **One config file, one installer.** `/etc/piellybox/config.yaml` is the
