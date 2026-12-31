@@ -5,18 +5,34 @@ PiellyBox: a Raspberry Pi 4 that boots into a Chromium kiosk, gets onto WiFi
 past captive portals, joins the home tailnet and opens Jellyfin fullscreen.
 Inputs are only the TV remote (HDMI-CEC) and a phone browser. Start with
 `README.md`; the design is in `docs/architecture.md`, the dev loop in
-`docs/development.md`, the end-user guide in `docs/usage.md`.
+`docs/development.md`, the end-user guide in `docs/usage.md`, what has been
+tested and the known limits in `docs/status.md`.
 
 ## Commands
 
 ```bash
 python3 -m venv .venv-dev && .venv-dev/bin/pip install -r src/control_app/requirements-dev.txt  # once
 .venv-dev/bin/python -m pytest tests -q   # from the repo root; mocks nmcli/tailscale/cec-client
+.venv-dev/bin/python -m pytest tests/test_auth.py -q -k forget   # one file / one topic while iterating
+.venv-dev/bin/pip install shellcheck-py==0.12.0.1                 # once; CI's version, then:
+.venv-dev/bin/shellcheck --severity=warning scripts/*.sh scripts/lib/*.sh scripts/piellybox-config dev/*.sh dev/qemu/*.sh hw/*.sh
 bash dev/dev.sh run      # app locally, fake WiFi/Tailscale + simulated captive portal, :8080
                          # TV: http://127.0.0.1:8080/   phone: /remote   pairing: /pair
 bash dev/dev.sh deploy   # push to the QEMU dev VM, restart app + kiosk Chrome (see docs/development.md)
 bash dev/dev.sh pdf      # regenerate docs/PiellyBox-README.pdf after editing README.md
 ```
+
+- `pytest`, `shellcheck` and `dev.sh run` work on macOS and Linux; the VM
+  commands (`start`, `deploy`, `shot`, …) need Linux with KVM. Neither runs
+  `install.sh` or the production units: only a Pi does.
+- `tests/test_pairing_pages.py` and `tests/test_remote_page.py` drive the real
+  pages in headless Chrome and are skipped without one (`PIELLYBOX_CHROME`
+  points at a binary). After a change in `static/`, check they really ran.
+- `dev.sh run` keeps its config in `~/.piellybox-dev` (`PIELLYBOX_CONFIG_DIR`),
+  never `/etc/piellybox`; `PIELLYBOX_PORT` changes the port. The other knobs
+  are listed at the top of `dev/run_dev.py`.
+- CI runs pytest on Python 3.13 (what the Pi has), shellcheck as above, and
+  checks that every pinned runtime dependency has an aarch64 cp313 wheel.
 
 ## Layout
 
@@ -30,16 +46,46 @@ bash dev/dev.sh pdf      # regenerate docs/PiellyBox-README.pdf after editing RE
     `connectivity.py` (captive-portal probe), `input_bridge.py` (CEC →
     xdotool), `pointer.py` (phone remote → CDP, xdotool fallback;
     `CdpSink.navigate` drives the kiosk tab), `apconf.py` (renders
-    hostapd/dnsmasq config from `config.yaml`), `jellyfin.py` (health check +
+    hostapd/dnsmasq config from `config.yaml`), `auth.py` (pairing codes,
+    device tokens), `jellyfin.py` (health check +
     Chromium rule for the optional `jellyfin_address` pin), `config.py`,
     `shim.py` (dev fakes).
   - `static/` — `index.html` (TV SPA), `remote.html` (phone), `pair.html`.
 - `scripts/install.sh` — the **only** install procedure (checkout, piped, or
   run by the flashable image's first boot via `build_image.sh` + `lib/`).
-- `scripts/piellybox-config` — host CLI for the config file.
+- `scripts/piellybox-config` — host CLI for the config file;
+  `kiosk-session.sh` — the kiosk's X session (Chromium only); `watchdog.sh` —
+  restarts tailscaled, reconnects WiFi; `lib/piellybox-nm.sh` and
+  `lib/piellybox-ts.sh` — the root wrappers for WiFi and Tailscale changes.
 - `services/` — systemd units; `dev/` — dev shim, QEMU VM harness, fake CEC,
   fake portal, screenshot/PDF tooling; `hw/` — hardware notes and `check.sh`, the
   read-only security check to run on a real box (`tests/test_hw_check.py`).
+
+## On the Pi
+
+- Code and venv: `/opt/piellybox`, root-owned, read-only to the services.
+- Two users: `piellybox` runs the control app, owns `/etc/piellybox` and has
+  the only sudo rules; `piellybox-kiosk` runs Xorg + Chromium, has no sudo
+  rules and cannot read the config. Don't blur the two.
+- As root the app may only start/stop the two hotspot units, run `nmcli radio
+  wifi on`, and call the two wrappers in `/usr/local/lib/piellybox/`, which
+  check every argument; all other WiFi and Tailscale changes go through those.
+  Secrets go to them on standard input, never on a command line or in a log.
+- Logs: `journalctl -u piellybox-control -b` (also `-kiosk`, `-watchdog`).
+
+## Easy to break
+
+- `app.py` calls the managers that `shim.py` fakes: change a signature in
+  `wifi.py` or `tailscale.py` and the shim must follow (`tests/test_dev_shim.py`).
+- While connected, WiFi reads use nmcli's cached list (`--rescan no`): a scan
+  takes the radio off-channel and disturbs playback.
+- `watchdog.sh` reads `wifi_busy` from `/api/state` to stay out of a network
+  switch; that route is open to local programs for this reason.
+- Config is parsed with only `true`/`false` as booleans, so `wifi_country: NO`
+  stays Norway. Error messages about secret settings name the key, never the
+  value.
+- A dependency pin lives in both `requirements.txt` and `constraints.txt`
+  (`tests/test_pins.py`).
 
 ## Rules of the house
 
@@ -64,8 +110,10 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
   not the image, the piped install, CEC media keys or other TVs, an iPhone,
   the hotspot's *network not found* message and unused-hotspot stops, nor the PR #37 auth changes (per-address pairing
   limit, per-phone list and revoke, `Host` check on pairing and with pairing off); captive
-  portals were only tested against the simulated one. Don't claim otherwise; update README "Future work / not
-  implemented" when that changes.
+  portals were only tested against the simulated one. Don't claim otherwise; when that
+  changes, update `docs/status.md` and the README's short "Project status".
+- **The README stays short**: what it is, install, walkthrough, status. Detail
+  goes in `docs/`, with a link.
 - Keep README, `docs/*.md` and code comments in step with the code in the
   same change. The README PDF is generated (`dev/dev.sh pdf`), never edited.
 - Screenshots in `docs/screenshots/` are real captures (dev VM or
@@ -83,29 +131,30 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
   no-framing headers (`_no_framing`). Keep `docs/architecture.md`'s route
   table and the tests in `tests/test_auth.py` in step.
 
-## Open epics (GitHub issues)
+## Epics (GitHub issues)
 
-All still open except #2; "merged" means the main work landed and hardware
-checks or follow-ups remain.
+As of 2026-12-31; `gh issue list` has the current state. Issue comments can be
+older than the hardware list above.
 
-- #1 auth for API / remote / pairing — merged (PRs #31, #37); left: TLS;
-  pairing by code and staying paired after a reboot work on a real Pi; not
-  verified there: the per-address limit, per-phone list/revoke and `Host`
-  allowlist.
-- #2 return from Jellyfin to the PiellyBox screens — closed (PR #33); the
-  default return key (Home) is kept by a Panasonic TV, where `red`
-  works; auto-return works on a real Pi too.
-- #3 captive portals — merged (PR #5); awaiting real-network verification.
-- #4 per-device hotspot passphrase — merged (PR #27); QR join (Android)
-  and different passphrases on two installs work on a real Pi; iOS open.
-- #14 never stranded (hotspot auto-start, pairing retry) — merged (PR #27);
-  auto-start and wrong password work on a real Pi; iOS pairing open.
-- #15 playback on the Pi — HDMI sound done (PR #20), fresh install
-  included; no scans during playback, codec table open.
-- #16 field robustness — merged (PR #24).
-- #17 secrets and privileges — merged (PRs #26, #30, #32); the upgrade to
-  the `piellybox-kiosk` user has run on one Pi.
-- #18 v0.1 release — license, SECURITY.md, CI, versioned install done;
-  owner settings, a hardware pass on `main` and the tag open.
-- #19 phone's own keyboard on the remote — merged (PR #22); real phones and
-  password managers not checked.
+Open:
+
+- #3 captive portals — merged (PR #5); left: a real Pi and a real portal
+  network. Known risks: guest networks that isolate the phone from the box,
+  and tailnets that override local DNS (the probe then misses the portal).
+- #18 v0.1 release — license, SECURITY.md, CI and versioned install done;
+  left: secret scanning, the image and the piped install on hardware, the
+  `v0.1.0` tag and its release notes. Nothing is tagged yet.
+
+Closed, with what was still unchecked or left out:
+
+- #1 auth (PRs #31, #37) — TLS is a documented limit, not implemented; the
+  PR #37 changes and port 9222 being unreachable from other machines are not
+  checked on a Pi.
+- #2 return from Jellyfin (PR #33) — a Panasonic TV keeps the default return
+  key (Home); `red` works there.
+- #4 hotspot passphrase and #14 never stranded (PR #27) — iPhone pairing.
+- #15 playback (PR #20) — codec table, HDMI1.
+- #16 field robustness (PR #24) — its exit criteria on a real Pi.
+- #17 secrets and privileges (PRs #26, #30, #32) — `hw/check.sh` has not been
+  run on a Pi.
+- #19 phone's own keyboard (PR #22) — real phones, password managers.

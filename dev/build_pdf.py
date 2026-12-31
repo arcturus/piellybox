@@ -54,7 +54,7 @@ pre {
 }
 pre code { background: none; padding: 0; font-size: 1em; }
 img {
-  display: block; max-width: 100%%; max-height: 105mm; margin: .4em auto 1em;
+  display: block; width: auto; max-width: 100%%; max-height: 105mm; margin: .4em auto 1em;
   border: 1px solid #d1d9e0; border-radius: 4px;
 }
 /* a caption paragraph stays with the screenshot that follows it */
