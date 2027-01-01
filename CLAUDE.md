@@ -141,9 +141,10 @@ Open:
 - #3 captive portals — merged (PR #5); left: a real Pi and a real portal
   network. Known risks: guest networks that isolate the phone from the box,
   and tailnets that override local DNS (the probe then misses the portal).
-- #18 v0.1 release — license, SECURITY.md, CI and versioned install done;
-  left: secret scanning, the image and the piped install on hardware, the
-  `v0.1.0` tag and its release notes. Nothing is tagged yet.
+- #18 v0.1 release — license, SECURITY.md, CI, secret scanning and versioned
+  install done, `v0.1.0` is the first release; left: the image and the piped
+  install on hardware. For a new release, change the version in the install
+  commands in `README.md` and `docs/usage.md` before tagging.
 
 Closed, with what was still unchecked or left out:
 

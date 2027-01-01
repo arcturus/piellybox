@@ -45,7 +45,7 @@ Allow roughly half an hour to an hour, most of it downloads (an estimate).
 
 ```bash
 sudo apt install -y git
-git clone https://github.com/arcturus/piellybox
+git clone --branch v0.1.0 https://github.com/arcturus/piellybox
 cd piellybox
 sudo ./scripts/install.sh
 ```
@@ -139,7 +139,9 @@ For the arrow keys, set Jellyfin's *Display mode* to **TV**.
 
 It works on a real Raspberry Pi 4: install, WiFi setup from an Android phone,
 Jellyfin over Tailscale, sound, the phone remote, and the remotes of two TVs.
-No version has been released yet. Before you rely on it:
+The first release is
+[v0.1.0](https://github.com/arcturus/piellybox/releases/tag/v0.1.0). Before you
+rely on it:
 
 - **No encryption.** The box only obeys paired phones, but it talks to them over
   plain HTTP, so someone able to watch the WiFi traffic, as on an open hotel

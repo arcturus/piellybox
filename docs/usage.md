@@ -20,12 +20,11 @@ from a checkout, or download it, read it, and run it:
 
 ```bash
 # from a checkout
-git clone https://github.com/arcturus/piellybox && cd piellybox && sudo ./scripts/install.sh
+git clone --branch v0.1.0 https://github.com/arcturus/piellybox && cd piellybox && sudo ./scripts/install.sh
 
 # or without a checkout: download, read, run — the same tag or commit for the
-# script and for the source it fetches (no release is tagged yet, so this takes
-# main; a commit you have looked at works too)
-REF=main
+# script and for the source it fetches (`main` has the newest, unreleased code)
+REF=v0.1.0
 curl -fsSLo install.sh "https://raw.githubusercontent.com/arcturus/piellybox/$REF/scripts/install.sh"
 less install.sh
 sudo PIELLYBOX_REF="$REF" bash install.sh
