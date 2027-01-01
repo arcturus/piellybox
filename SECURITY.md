@@ -1,6 +1,6 @@
 # Security policy
 
-PiellyBox is a hobby project at an early stage (no release yet). This page
+PiellyBox is a hobby project at an early stage. This page
 says plainly how safe it is today, and how to tell the maintainer about a
 problem without making it public first.
 
@@ -129,8 +129,8 @@ None of this has had an outside security review.
 
 ## Supported versions
 
-There are no releases yet. Only the current `main` branch is looked at;
-fixes land there.
+The latest release and the current `main` branch are looked at. Fixes land on
+`main` and go into the next release; older releases do not get them.
 
 ## Reporting a vulnerability
 
@@ -139,8 +139,7 @@ Please report security problems **privately**, not in a public issue:
 - Use GitHub's private vulnerability reporting: the **Report a
   vulnerability** button under this repository's **Security** tab
   (`https://github.com/arcturus/piellybox/security/advisories/new`).
-  *This has to be enabled by the repository owner in the repository
-  settings; until it is, the button does not appear.* If it is missing, open
+  If the button is missing, open
   a public issue that only asks for a private contact, without any details.
 
 Include what you found, how to reproduce it, which version (commit) and
