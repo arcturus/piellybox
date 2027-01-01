@@ -1,0 +1,49 @@
+<!-- Drawn by hand, embedded in docs/architecture.md. Keep in step with src/control_app/state.py. -->
+<svg width="1280" height="568" viewBox="0 0 1280 568" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="states-title states-desc">
+<title id="states-title">The states of PiellyBox</title>
+<desc id="states-desc">State machine: from power-on the box looks for WiFi, joins a network or asks for one, signs in if needed, reaches home and opens Jellyfin; failures lead to an error screen that can be retried.</desc>
+<defs>
+<marker id="states-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#8fa1b3"/></marker>
+<marker id="states-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ffb020"/></marker>
+<marker id="states-bad" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ff5d5d"/></marker></defs>
+<rect width="100%" height="100%" fill="#0b0f14"/>
+<line x1="180" y1="424" x2="180" y2="361" stroke="#8fa1b3" stroke-width="1.5" marker-end="url(#states-arrow)"/>
+<rect x="192" y="384" width="68" height="16" rx="2" fill="#0b0f14"/><text x="226.0" y="396" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">POWER ON</text>
+<line x1="180" y1="280" x2="180" y2="177" stroke="#8fa1b3" stroke-width="1.5" marker-end="url(#states-arrow)"/>
+<rect x="192" y="220" width="108" height="16" rx="2" fill="#0b0f14"/><text x="246.0" y="232" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">NONE IN RANGE</text>
+<line x1="280" y1="136" x2="479" y2="136" stroke="#8fa1b3" stroke-width="1.5" marker-end="url(#states-arrow)"/>
+<rect x="330" y="112" width="100" height="16" rx="2" fill="#0b0f14"/><text x="380.0" y="124" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">PICK OR PAIR</text>
+<line x1="280" y1="320" x2="479" y2="320" stroke="#ffb020" stroke-width="1.5" marker-end="url(#states-accent)"/>
+<rect x="326" y="296" width="108" height="16" rx="2" fill="#0b0f14"/><text x="380.0" y="308" fill="#ffb020" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">KNOWN WIFI UP</text>
+<line x1="580" y1="176" x2="580" y2="279" stroke="#8fa1b3" stroke-width="1.5" marker-end="url(#states-arrow)"/>
+<rect x="592" y="220" width="56" height="16" rx="2" fill="#0b0f14"/><text x="620.0" y="232" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">JOINED</text>
+<line x1="680" y1="124" x2="999" y2="124" stroke="#8fa1b3" stroke-width="1.5" marker-end="url(#states-arrow)"/>
+<rect x="794" y="100" width="92" height="16" rx="2" fill="#0b0f14"/><text x="840.0" y="112" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">JOIN FAILED</text>
+<path d="M 680 300 L 852 300 Q 860 300 860 292 L 860 160 Q 860 152 868 152 L 999 152" fill="none" stroke="#8fa1b3" stroke-width="1.5" marker-end="url(#states-arrow)"/>
+<rect x="872" y="216" width="84" height="16" rx="2" fill="#0b0f14"/><text x="914.0" y="228" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">STUCK 60 S</text>
+<line x1="680" y1="320" x2="999" y2="320" stroke="#ffb020" stroke-width="1.5" marker-end="url(#states-accent)"/>
+<rect x="898" y="296" width="76" height="16" rx="2" fill="#0b0f14"/><text x="936.0" y="308" fill="#ffb020" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">ALL GREEN</text>
+<line x1="1000" y1="340" x2="681" y2="340" stroke="#8fa1b3" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#states-arrow)"/>
+<rect x="802" y="348" width="76" height="16" rx="2" fill="#0b0f14"/><text x="840.0" y="360" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">LINK LOST</text>
+<line x1="548" y1="360" x2="548" y2="463" stroke="#8fa1b3" stroke-width="1.5" marker-end="url(#states-arrow)"/>
+<rect x="436" y="404" width="100" height="16" rx="2" fill="#0b0f14"/><text x="486.0" y="416" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">SIGN-IN PAGE</text>
+<line x1="612" y1="464" x2="612" y2="361" stroke="#8fa1b3" stroke-width="1.5" marker-end="url(#states-arrow)"/>
+<rect x="624" y="404" width="76" height="16" rx="2" fill="#0b0f14"/><text x="662.0" y="416" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">SIGNED IN</text>
+<path d="M 1100 96 L 1100 48 Q 1100 40 1092 40 L 48 40 Q 40 40 40 48 L 40 312 Q 40 320 48 320 L 79 320" fill="none" stroke="#8fa1b3" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#states-arrow)"/>
+<rect x="586" y="16" width="108" height="16" rx="2" fill="#0b0f14"/><text x="640.0" y="28" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">OK: TRY AGAIN</text>
+<circle cx="180" cy="430" r="6" fill="#e8eef5"/>
+<rect x="80" y="96" width="200" height="80" rx="8" fill="#0b0f14"/>
+<rect x="80" y="96" width="200" height="80" rx="8" fill="#121922" stroke="#8fa1b3" stroke-width="1.5"/><text x="180.0" y="132" fill="#e8eef5" font-size="16" font-weight="600" font-family="system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" text-anchor="middle">Pick a network</text><text x="180.0" y="154" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">wifi_needed</text>
+<rect x="80" y="280" width="200" height="80" rx="8" fill="#0b0f14"/>
+<rect x="80" y="280" width="200" height="80" rx="8" fill="#121922" stroke="#8fa1b3" stroke-width="1.5"/><text x="180.0" y="316" fill="#e8eef5" font-size="16" font-weight="600" font-family="system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" text-anchor="middle">Looking for WiFi</text><text x="180.0" y="338" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">splash · wifi_scan</text>
+<rect x="480" y="96" width="200" height="80" rx="8" fill="#0b0f14"/>
+<rect x="480" y="96" width="200" height="80" rx="8" fill="#121922" stroke="#8fa1b3" stroke-width="1.5"/><text x="580.0" y="132" fill="#e8eef5" font-size="16" font-weight="600" font-family="system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" text-anchor="middle">Joining the WiFi</text><text x="580.0" y="154" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">wifi_connecting</text>
+<rect x="480" y="280" width="200" height="80" rx="8" fill="#0b0f14"/>
+<rect x="480" y="280" width="200" height="80" rx="8" fill="#121922" stroke="#8fa1b3" stroke-width="1.5"/><text x="580.0" y="316" fill="#e8eef5" font-size="16" font-weight="600" font-family="system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" text-anchor="middle">Reaching home</text><text x="580.0" y="338" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">ts_connecting</text>
+<rect x="1000" y="96" width="200" height="80" rx="8" fill="#0b0f14"/>
+<rect x="1000" y="96" width="200" height="80" rx="8" fill="#121922" stroke="#ff5d5d" stroke-width="1.5"/><text x="1100.0" y="132" fill="#e8eef5" font-size="16" font-weight="600" font-family="system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" text-anchor="middle">Something failed</text><text x="1100.0" y="154" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">error</text>
+<rect x="1000" y="280" width="200" height="80" rx="8" fill="#0b0f14"/>
+<rect x="1000" y="280" width="200" height="80" rx="8" fill="#2a2316" stroke="#ffb020" stroke-width="1.5"/><text x="1100.0" y="316" fill="#e8eef5" font-size="16" font-weight="600" font-family="system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" text-anchor="middle">Jellyfin is on</text><text x="1100.0" y="338" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">ready</text>
+<rect x="480" y="464" width="200" height="80" rx="8" fill="#0b0f14"/>
+<rect x="480" y="464" width="200" height="80" rx="8" fill="#121922" stroke="#8fa1b3" stroke-width="1.5"/><text x="580.0" y="500" fill="#e8eef5" font-size="16" font-weight="600" font-family="system-ui, -apple-system, 'Segoe UI', 'DejaVu Sans', sans-serif" text-anchor="middle">Network sign-in</text><text x="580.0" y="522" fill="#8fa1b3" font-size="12" font-weight="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">portal</text>
+</svg>
