@@ -119,6 +119,17 @@ States (exactly these): `splash`, `wifi_scan`, `wifi_needed`,
 `splash → ts_connecting → ready`; `wifi_needed` is the picker (and pairing);
 `portal` is "WiFi up, but the network wants its sign-in page completed first".
 
+![State diagram: from power-on the box looks for WiFi, joins a network or asks for one, signs in if needed, reaches home and opens Jellyfin; failures lead to an error screen that OK retries](diagrams/state-machine.svg)
+
+Amber is a normal start on a known network. The diagram shows the main moves
+only: it leaves out, among others, a dropped WiFi (`portal` and
+`ts_connecting` go to `wifi_needed`), changing network from the menu, and
+`error` recovering by itself. `splash` and `wifi_scan` share a box because
+they behave the same. When a transition in `state.py` changes, update
+[`diagrams/state-machine.svg`](diagrams/state-machine.svg) too.
+
+How `portal` is entered and left, in more detail:
+
 ```
 WiFi comes up (from splash / wifi_scan / wifi_needed / wifi_connecting)
    │
