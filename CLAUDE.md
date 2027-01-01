@@ -131,9 +131,12 @@ Human contributors get these rules, plus setup, issue and PR guidance, from
   no-framing headers (`_no_framing`). Keep `docs/architecture.md`'s route
   table and the tests in `tests/test_auth.py` in step.
 
+For a new release, change the version in the install commands in `README.md`
+and `docs/usage.md`, and regenerate the PDF, before tagging.
+
 ## Epics (GitHub issues)
 
-As of 2026-12-31; `gh issue list` has the current state. Issue comments can be
+As of 2027-01-01; `gh issue list` has the current state. Issue comments can be
 older than the hardware list above.
 
 Open:
@@ -141,10 +144,8 @@ Open:
 - #3 captive portals — merged (PR #5); left: a real Pi and a real portal
   network. Known risks: guest networks that isolate the phone from the box,
   and tailnets that override local DNS (the probe then misses the portal).
-- #18 v0.1 release — license, SECURITY.md, CI, secret scanning and versioned
-  install done, `v0.1.0` is the first release; left: the image and the piped
-  install on hardware. For a new release, change the version in the install
-  commands in `README.md` and `docs/usage.md` before tagging.
+- #48 after v0.1.0 — left: on a real Pi, installing from the tag, the piped
+  install and the image; then a prebuilt image on a release.
 
 Closed, with what was still unchecked or left out:
 
@@ -158,4 +159,5 @@ Closed, with what was still unchecked or left out:
 - #16 field robustness (PR #24) — its exit criteria on a real Pi.
 - #17 secrets and privileges (PRs #26, #30, #32) — `hw/check.sh` has not been
   run on a Pi.
+- #18 v0.1 release (PRs #23, #30, #46) — `v0.1.0` is out; the rest moved to #48.
 - #19 phone's own keyboard (PR #22) — real phones, password managers.
