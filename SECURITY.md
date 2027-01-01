@@ -72,7 +72,8 @@ linked issues.
   and the Tailscale auth key are no longer passed on a command line: the app
   hands them to two root-owned wrapper scripts on standard input, and the
   wrappers give them to `nmcli` / `tailscale` in a short-lived root-only file
-  (see the privileges part of [`docs/architecture.md`](docs/architecture.md)).
+  (see
+  [`docs/architecture.md`](docs/architecture.md#privileges-and-root-owned-code)).
   The sudoers file `install.sh` writes has no wildcards: besides the exact
   hotspot `systemctl` lines and `nmcli radio wifi on`, it allows only the
   wrappers, which refuse any operation, option or extra argument the app does
