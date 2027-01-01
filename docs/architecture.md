@@ -16,32 +16,26 @@
 
 ## Layers
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│  Kiosk SPA (Chromium --kiosk)                               │
-│   splash · wifi picker · setup-QR · portal · home/status    │
-│   · jellyfin                                                │
-└───────────────▲───────────────────────────────▲─────────────┘
-                │ WebSocket (live status)       │ location.href = jellyfin_url
-┌───────────────┴───────────────────────────────┴─────────────┐
-│  Control App (FastAPI, 0.0.0.0:8080, paired devices only)   │
-│   · StateMachine (state.py)                                 │
-│   · WifiManager (wifi.py)      → nmcli / hostapd units      │
-│   · connectivity.py            → captive-portal HTTP probe  │
-│   · TailscaleManager (tailscale.py) → tailscale CLI         │
-│   · InputBridge  (input_bridge.py) ← CECBackend             │
-│   · PointerRouter (pointer.py) ← /ws-remote (phone remote)  │
-│       └ CdpSink.navigate → kiosk tab (sign-in page / back)  │
-│   · Phone-pairing page (/pair) + /api/pair                  │
-└───────────────▲───────────────────────────────▲─────────────┘
-                │ inject key events             │ start/stop, read status
-        ┌───────┴────────┐            ┌─────────┴─────────┐
-        │ CECBackend     │            │ systemd units     │
-        │ (thread in the │            │ piellybox-control │
-        │ app: cec-client│            │ -kiosk, -watchdog │
-        │ -d 8 → xdotool)│            │ -hostapd, -dnsmasq│
-        └────────────────┘            └───────────────────┘
-```
+![Block diagram: the TV remote and the phone send input to the control app, which drives the kiosk, the WiFi and Tailscale; the kiosk opens Jellyfin at home, and a watchdog reconnects the WiFi](diagrams/layers.svg)
+
+- **Kiosk** (Chromium `--kiosk`): one tab, showing the PiellyBox page (splash,
+  WiFi picker, setup QR codes, sign-in, status), a network's sign-in page or
+  Jellyfin. The page gets the live status over a WebSocket and opens
+  `jellyfin_url` itself.
+- **Control app** (FastAPI, `0.0.0.0:8080`, paired devices only):
+  - `StateMachine` (`state.py`)
+  - `WifiManager` (`wifi.py`): nmcli, and the two hotspot units
+  - `connectivity.py`: the captive-portal HTTP probe
+  - `TailscaleManager` (`tailscale.py`): the tailscale CLI
+  - `InputBridge` (`input_bridge.py`): `CECBackend` runs `cec-client -d 8` in a
+    thread and passes the keys on with xdotool
+  - `PointerRouter` (`pointer.py`): the phone remote (`/ws-remote`);
+    `CdpSink.navigate` sends the kiosk tab to a sign-in page and back
+  - the phone pairing page (`/pair`) and `/api/pair`
+- **Watchdog** (`watchdog.sh`): reconnects the WiFi unless the app is changing
+  networks, and restarts `tailscaled` if it stopped (not drawn).
+- **systemd units**: `piellybox-control`, `-kiosk`, `-watchdog`, `-hostapd` and
+  `-dnsmasq` (the last two are the setup hotspot).
 
 The control app lets the TV's own page in without a token; every other
 device pairs once with a code shown on the TV (see
@@ -126,24 +120,18 @@ only: it leaves out, among others, a dropped WiFi (`portal` and
 `ts_connecting` go to `wifi_needed`), changing network from the menu, and
 `error` recovering by itself. `splash` and `wifi_scan` share a box because
 they behave the same. When a transition in `state.py` changes, update
-[`diagrams/state-machine.svg`](diagrams/state-machine.svg) too.
+[`diagrams/state-machine.svg`](diagrams/state-machine.svg) too, and
+[`diagrams/portal-states.svg`](diagrams/portal-states.svg) if it involves
+`portal`.
 
 How `portal` is entered and left, in more detail:
 
-```
-WiFi comes up (from splash / wifi_scan / wifi_needed / wifi_connecting)
-   │
-   ├─ probe says "portal" ─────────► portal ◄──── probe says "portal" ────┐
-   │                                  │                                   │
-   │                                  │ probe no longer "portal"          │
-   │                                  ▼ (fresh 60 s timer)                │
-   └─ otherwise ─────────────────► ts_connecting ──────────────────────►──┤
-                                      │      ▲   └─ 60 s stuck ─► error ──┘
-                              all up  ▼      │ link lost
-                                    ready ───┘
+![State diagram: when the probe finds a sign-in page the box enters portal; it leaves for ts_connecting when the probe clears, for wifi_needed when WiFi drops, and for ready when home answers anyway](diagrams/portal-states.svg)
 
-portal also leaves to: wifi_needed (WiFi dropped) · ready (home link fully up anyway)
-```
+*WiFi comes up* stands for `splash`, `wifi_scan`, `wifi_needed` and
+`wifi_connecting`. *Sign-in page* means the probe says `portal`, and *probe
+clears* that it no longer does; `ts_connecting` then gets a fresh 60 s timer.
+The [table below](#portal-transitions) has the exact conditions.
 
 Transitions are driven by a background poller (every 3s):
 - WiFi up? read from `nmcli -t -f ACTIVE,SSID device wifi list --rescan no`
@@ -192,7 +180,7 @@ step names the cause: `tailscale key expired`, `tailscale not logged in`,
 `error` stays until the failing step recovers or the user retries. `portal`
 has **no** stuck timeout — the user is working through a web form.
 
-`portal` transitions:
+### Portal transitions
 
 | From | When | To |
 |---|---|---|
